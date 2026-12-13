@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import re
-from datetime import datetime, timedelta
+from datetime import date, datetime
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
-from newstrader.config import LAUNCH_SEARCH_PHRASES
+from newstrader.config import LAUNCH_SEARCH_PHRASES, get_tomorrow_and_next_trading
 from newstrader.models import RawItem
-from newstrader.sources.base import create_session, parse_feed_xml, strip_html
+from newstrader.sources.base import get_shared_session, parse_feed_xml, strip_html
 
 
 class _DuckDuckGoHTMLParser(HTMLParser):
@@ -75,7 +74,7 @@ def search_google_news_rss(
     limit: int = 15,
 ) -> list[RawItem]:
     """Query Google News RSS for fresh articles matching a query."""
-    session = create_session()
+    session = get_shared_session()
     encoded = quote_plus(query)
     url = f"https://news.google.com/rss/search?q={encoded}+when:3d&hl=en-US&gl=US&ceid=US:en"
     try:
@@ -101,7 +100,7 @@ def search_duckduckgo(
     source_label: str = "DuckDuckGo Web",
 ) -> list[RawItem]:
     """Search the public web via DuckDuckGo HTML endpoint from the user's machine."""
-    session = create_session()
+    session = get_shared_session()
     url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}"
     try:
         resp = session.get(url, timeout=timeout)
@@ -129,21 +128,10 @@ def search_duckduckgo(
 
 def build_tomorrow_queries(reference_dt: datetime | None = None) -> list[str]:
     """Build search queries targeting launches scheduled for tomorrow / next trading day."""
-    now = reference_dt or datetime.now()
-    tomorrow = now + timedelta(days=1)
-    # Also include Monday when running on Friday/Saturday
-    weekday = now.weekday()
-    if weekday == 4:
-        next_trading = now + timedelta(days=3)
-    elif weekday == 5:
-        next_trading = now + timedelta(days=2)
-    else:
-        next_trading = tomorrow
+    tomorrow, next_trading = get_tomorrow_and_next_trading(reference_dt)
 
-    def _fmt(dt: datetime) -> tuple[str, str]:
-        if _supports_dash_fmt():
-            return dt.strftime("%B %-d"), dt.strftime("%b %-d")
-        return dt.strftime("%B %d").replace(" 0", " "), dt.strftime("%b %d").replace(" 0", " ")
+    def _fmt(d: date) -> tuple[str, str]:
+        return f"{d.strftime('%B')} {d.day}", f"{d.strftime('%b')} {d.day}"
 
     month_full, month_abbr = _fmt(tomorrow)
     queries = list(LAUNCH_SEARCH_PHRASES[:6])
@@ -154,34 +142,7 @@ def build_tomorrow_queries(reference_dt: datetime | None = None) -> list[str]:
             '"company" "launches tomorrow" OR "releasing tomorrow"',
         ]
     )
-    if next_trading.date() != tomorrow.date():
+    if next_trading != tomorrow:
         nt_full, nt_abbr = _fmt(next_trading)
         queries.append(f'("launches" OR "releases" OR "rollout") "{nt_full}" OR "{nt_abbr}"')
     return queries
-
-
-def _supports_dash_fmt() -> bool:
-    try:
-        datetime.now().strftime("%-d")
-        return True
-    except ValueError:
-        return False
-
-
-def fetch_article_excerpt(url: str, timeout: float = 8.0, max_chars: int = 1800) -> str:
-    """Fetch an article URL and extract clean paragraph text for better launch verification."""
-    session = create_session()
-    try:
-        resp = session.get(url, timeout=timeout, allow_redirects=True)
-        if resp.status_code != 200 or "text/html" not in resp.headers.get("Content-Type", "text/html"):
-            return ""
-        text = resp.text
-        # Remove script/style blocks first
-        text = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
-        paragraphs = re.findall(r"<p[^>]*>(.*?)</p>", text, flags=re.IGNORECASE | re.DOTALL)
-        cleaned_parts = [strip_html(p) for p in paragraphs]
-        cleaned_parts = [p for p in cleaned_parts if len(p) > 40]
-        joined = " ".join(cleaned_parts)
-        return joined[:max_chars]
-    except Exception:
-        return ""

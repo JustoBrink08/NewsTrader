@@ -39,7 +39,9 @@ KNOWN_ENTITIES: dict[str, TickerInfo] = {
     "copilot": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
     "azure": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
     "xbox": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
-    "surface": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
+    "surface pro": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
+    "surface laptop": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
+    "microsoft surface": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
     "windows 11": TickerInfo("MSFT", "Microsoft Corporation", "NASDAQ"),
     "alphabet": TickerInfo("GOOGL", "Alphabet Inc.", "NASDAQ"),
     "google": TickerInfo("GOOGL", "Alphabet Inc.", "NASDAQ"),
@@ -52,13 +54,15 @@ KNOWN_ENTITIES: dict[str, TickerInfo] = {
     "aws": TickerInfo("AMZN", "Amazon.com, Inc.", "NASDAQ"),
     "kindle": TickerInfo("AMZN", "Amazon.com, Inc.", "NASDAQ"),
     "alexa": TickerInfo("AMZN", "Amazon.com, Inc.", "NASDAQ"),
-    "ring ": TickerInfo("AMZN", "Amazon.com, Inc.", "NASDAQ"),
+    "amazon ring": TickerInfo("AMZN", "Amazon.com, Inc.", "NASDAQ"),
+    "ring doorbell": TickerInfo("AMZN", "Amazon.com, Inc.", "NASDAQ"),
     "meta platforms": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
     "meta quest": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
     "ray-ban meta": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
     "instagram": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
     "whatsapp": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
-    "threads": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
+    "meta threads": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
+    "threads app": TickerInfo("META", "Meta Platforms, Inc.", "NASDAQ"),
     "tesla": TickerInfo("TSLA", "Tesla, Inc.", "NASDAQ"),
     "cybertruck": TickerInfo("TSLA", "Tesla, Inc.", "NASDAQ"),
     "robotaxi": TickerInfo("TSLA", "Tesla, Inc.", "NASDAQ"),
@@ -148,7 +152,8 @@ KNOWN_ENTITIES: dict[str, TickerInfo] = {
     "starbucks": TickerInfo("SBUX", "Starbucks Corporation", "NASDAQ"),
     "mcdonald": TickerInfo("MCD", "McDonald's Corporation", "NYSE"),
     "walmart": TickerInfo("WMT", "Walmart Inc.", "NYSE"),
-    "target": TickerInfo("TGT", "Target Corporation", "NYSE"),
+    "target corp": TickerInfo("TGT", "Target Corporation", "NYSE"),
+    "target store": TickerInfo("TGT", "Target Corporation", "NYSE"),
     "costco": TickerInfo("COST", "Costco Wholesale Corporation", "NASDAQ"),
 }
 
@@ -157,6 +162,67 @@ _EXCHANGE_TAG_RE = re.compile(
     r"\b(?:NASDAQ|NYSE|AMEX|NYSEARCA)\s*:\s*([A-Z]{1,5})\b", re.IGNORECASE
 )
 _NOISE_CASHTAGS = {"USD", "EUR", "GBP", "CAD", "AUD", "BTC", "ETH", "SOL", "DOGE", "CEO", "IPO", "AI", "US"}
+
+# Full S&P 500 constituent symbol set
+SP500_KNOWN_TICKERS: frozenset[str] = frozenset(
+    {
+        "A", "AAPL", "ABBV", "ABNB", "ABT", "ACGL", "ACN", "ADBE", "ADI", "ADM", "ADP", "ADSK",
+        "AEE", "AEP", "AFL", "AIG", "AIZ", "AJG", "AKAM", "ALB", "ALGN", "ALL", "ALLE", "AMAT",
+        "AMCR", "AMD", "AME", "AMGN", "AMP", "AMT", "AMZN", "ANET", "AON", "AOS", "APA", "APD",
+        "APH", "APO", "APP", "APTV", "ARE", "ARES", "ATO", "AVGO", "AVY", "AWK", "AXON", "AXP",
+        "AZO", "BA", "BAC", "BALL", "BAX", "BBY", "BDX", "BE", "BEN", "BF-B", "BG", "BIIB",
+        "BKNG", "BKR", "BLK", "BMY", "BNY", "BR", "BRK-B", "BRO", "BSX", "BX", "BXP", "C",
+        "CAH", "CARR", "CASY", "CAT", "CB", "CBOE", "CBRE", "CCI", "CCL", "CDNS", "CDW", "CEG",
+        "CF", "CFG", "CHD", "CHRW", "CHTR", "CI", "CIEN", "CINF", "CL", "CLX", "CMCSA", "CME",
+        "CMG", "CMI", "CMS", "CNC", "CNP", "COF", "COHR", "COIN", "COO", "COP", "COR", "COST",
+        "CPAY", "CPRT", "CPT", "CRH", "CRL", "CRM", "CRWD", "CSCO", "CSGP", "CSX", "CTAS", "CTSH",
+        "CVNA", "CVS", "CVX", "D", "DAL", "DASH", "DD", "DDOG", "DE", "DECK", "DELL", "DG",
+        "DGX", "DHI", "DHR", "DIS", "DLR", "DLTR", "DOC", "DOV", "DOW", "DPZ", "DRI", "DTE",
+        "DUK", "DVA", "DVN", "DXCM", "EBAY", "ECHO", "ECL", "ED", "EFX", "EG", "EIX", "EL",
+        "ELV", "EME", "EMR", "EOG", "EQIX", "EQT", "ERIE", "ES", "ESS", "ETN", "ETR", "EVRG",
+        "EW", "EXC", "EXE", "EXPD", "EXPE", "EXR", "F", "FANG", "FAST", "FCX", "FDS", "FDX",
+        "FDXF", "FE", "FERG", "FFIV", "FICO", "FIS", "FISV", "FITB", "FIX", "FLEX", "FOX", "FOXA",
+        "FRT", "FSLR", "FTNT", "FTV", "GD", "GDDY", "GE", "GEHC", "GEN", "GEV", "GILD", "GIS",
+        "GL", "GLW", "GM", "GNRC", "GOOG", "GOOGL", "GPC", "GPN", "GRMN", "GS", "GWW", "HAL",
+        "HAS", "HBAN", "HCA", "HD", "HIG", "HII", "HLT", "HON", "HONA", "HOOD", "HPE", "HPQ",
+        "HRL", "HSIC", "HST", "HSY", "HUBB", "HUM", "HWM", "IBKR", "IBM", "ICE", "IDXX", "IEX",
+        "IFF", "ILMN", "INCY", "INTC", "INTU", "INVH", "IP", "IQV", "IR", "IRM", "ISRG", "IT",
+        "ITW", "IVZ", "J", "JBHT", "JBL", "JCI", "JKHY", "JNJ", "JPM", "KDP", "KEY", "KEYS",
+        "KHC", "KIM", "KKR", "KLAC", "KMB", "KMI", "KO", "KR", "L", "LDOS", "LEN", "LH",
+        "LHX", "LII", "LIN", "LITE", "LLY", "LMT", "LNT", "LOW", "LRCX", "LULU", "LUV", "LVS",
+        "LYB", "LYV", "MA", "MAA", "MAR", "MAS", "MCD", "MCHP", "MCK", "MCO", "MDLZ", "MDT",
+        "MET", "META", "MGM", "MKC", "MLM", "MMM", "MNST", "MO", "MOS", "MPC", "MPWR", "MRK",
+        "MRNA", "MRSH", "MRVL", "MS", "MSCI", "MSFT", "MSI", "MTB", "MTD", "MU", "NCLH", "NDAQ",
+        "NDSN", "NEE", "NEM", "NFLX", "NI", "NKE", "NOC", "NOW", "NRG", "NSC", "NTAP", "NTRS",
+        "NUE", "NVDA", "NVR", "NWS", "NWSA", "NXPI", "O", "ODFL", "OKE", "OKTA", "OMC", "ON",
+        "ORCL", "ORLY", "OTIS", "OXY", "P", "PANW", "PAYX", "PCAR", "PCG", "PEG", "PEP", "PFE",
+        "PFG", "PG", "PGR", "PH", "PHM", "PKG", "PLD", "PLTR", "PM", "PNC", "PNR", "PNW",
+        "PODD", "PPG", "PPL", "PRU", "PSA", "PSX", "PTC", "PWR", "PYPL", "Q", "QCOM", "RCL",
+        "RDDT", "REG", "REGN", "RF", "RJF", "RKT", "RL", "RMD", "ROK", "ROL", "ROP", "ROST",
+        "RSG", "RTX", "RVTY", "SBAC", "SBUX", "SCHW", "SHW", "SJM", "SKYD", "SLB", "SMCI", "SN",
+        "SNA", "SNDK", "SNPS", "SO", "SOLV", "SPG", "SPGI", "SRE", "STE", "STLD", "STT", "STX",
+        "STZ", "SW", "SWK", "SWKS", "SYF", "SYK", "SYY", "T", "TDG", "TDY", "TEL", "TER",
+        "TFC", "TGT", "TJX", "TKO", "TMO", "TMUS", "TPL", "TPR", "TRGP", "TRMB", "TROW", "TRV",
+        "TSCO", "TSLA", "TSN", "TT", "TTWO", "TWLO", "TXN", "TXT", "TYL", "UAL", "UBER", "UDR",
+        "UHS", "ULTA", "UNH", "UNP", "UPS", "URI", "USB", "V", "VEEV", "VICI", "VLO", "VLTO",
+        "VMC", "VMRK", "VRSK", "VRSN", "VRT", "VRTX", "VST", "VTR", "VTRS", "VYLR", "VZ", "WAB",
+        "WAT", "WDAY", "WDC", "WEC", "WELL", "WFC", "WM", "WMB", "WMT", "WRB", "WSM", "WST",
+        "WTW", "WY", "WYNN", "XEL", "XOM", "XYL", "XYZ", "YUM", "ZBH", "ZBRA", "ZTS",
+    }
+)
+
+_COMPILED_ENTITY_PATTERNS: list[tuple[re.Pattern[str], TickerInfo]] = [
+    (
+        re.compile(r"(?<![a-z0-9])" + re.escape(alias.strip()) + r"(?![a-z0-9])"),
+        KNOWN_ENTITIES[alias],
+    )
+    for alias in sorted(KNOWN_ENTITIES.keys(), key=len, reverse=True)
+]
+
+
+def is_sp500_ticker(ticker: str) -> bool:
+    """Return True if ticker is a known S&P 500 constituent."""
+    return ticker.strip().upper() in SP500_KNOWN_TICKERS
 
 
 @lru_cache(maxsize=256)
@@ -248,13 +314,10 @@ def resolve_ticker_from_text(
             if info and info.ticker == sym:
                 return info
 
-    # 3. Known company/product alias matching (prefer longer matches like "ray-ban meta" over "meta")
-    sorted_aliases = sorted(KNOWN_ENTITIES.keys(), key=len, reverse=True)
-    for alias in sorted_aliases:
-        # Word-boundary-safe check
-        pat = r"(?<![a-z0-9])" + re.escape(alias.strip()) + r"(?![a-z0-9])"
-        if re.search(pat, lower):
-            return KNOWN_ENTITIES[alias]
+    # 3. Known company/product alias matching (precompiled, longest aliases first)
+    for pat, info in _COMPILED_ENTITY_PATTERNS:
+        if pat.search(lower):
+            return info
 
     # 4. Heuristic company-name extraction + Yahoo Finance lookup (for smaller-cap PR announcements)
     if allow_remote_lookup:

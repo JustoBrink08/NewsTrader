@@ -10,11 +10,25 @@ from newstrader.models import AlertResult
 
 def send_macos_notification(title: str, message: str) -> None:
     """Trigger a native macOS Notification Center alert (best-effort)."""
-    safe_title = title.replace('"', "'")[:120]
-    safe_msg = message.replace('"', "'")[:240]
-    script = f'display notification "{safe_msg}" with title "{safe_title}"'
+    safe_title = title[:120]
+    safe_msg = message[:240]
     try:
-        subprocess.run(["osascript", "-e", script], check=False, capture_output=True, timeout=3)
+        subprocess.run(
+            [
+                "osascript",
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 1 of argv) with title (item 2 of argv)",
+                "-e",
+                "end run",
+                safe_msg,
+                safe_title,
+            ],
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
     except Exception:
         pass
 
