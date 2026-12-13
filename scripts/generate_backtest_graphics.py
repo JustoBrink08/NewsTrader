@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Run the 25-year + 60-day intraday backtest and generate README graphics."""
+"""Run the 25-year + 60-day intraday backtest and generate clear, simple README graphics."""
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -20,22 +22,30 @@ import matplotlib.patches as patches
 import numpy as np
 import pandas as pd
 
-from newstrader.quant.backtest import run_full_backtest
+from newstrader.analyzer.ticker_mapper import is_sp500_ticker
+from newstrader.quant.backtest import (
+    backtest_25y_daily_walk_forward,
+    evaluate_current_intraday,
+    get_universe_tickers,
+)
+from newstrader.quant.market_data import (
+    MarketSnapshot,
+    _chart_to_dataframe,
+    _fetch_yahoo_chart,
+    fetch_market_snapshot,
+)
 
 
-# Sleek GitHub-dark quant terminal palette
 BG_CANVAS = "#0d1117"
 BG_CARD = "#161b22"
 BG_CARD_ALT = "#1c222b"
 BORDER = "#30363d"
 TEXT_PRIMARY = "#f0f6fc"
 TEXT_MUTED = "#8b949e"
-EMERALD = "#2ea043"
-EMERALD_BRIGHT = "#3fb950"
+GREEN = "#3fb950"
 CYAN = "#58a6ff"
 AMBER = "#d29922"
-CORAL = "#f85149"
-PURPLE = "#bc8cff"
+SLATE = "#6e7681"
 GRID_COLOR = "#21262d"
 
 
@@ -74,18 +84,17 @@ def _draw_kpi_card(
         (x, y),
         w,
         h,
-        boxstyle="round,pad=0.008,rounding_size=0.014",
+        boxstyle="round,pad=0.008,rounding_size=0.015",
         transform=fig.transFigure,
         facecolor=BG_CARD,
         edgecolor=BORDER,
-        linewidth=1.2,
+        linewidth=1.3,
     )
     fig.add_artist(rect)
 
-    # Top accent bar
     bar = patches.FancyBboxPatch(
-        (x + 0.004, y + h - 0.007),
-        w - 0.008,
+        (x + 0.006, y + h - 0.007),
+        w - 0.012,
         0.005,
         boxstyle="round,pad=0.0,rounding_size=0.002",
         transform=fig.transFigure,
@@ -94,51 +103,51 @@ def _draw_kpi_card(
     )
     fig.add_artist(bar)
 
-    fig.text(x + 0.016, y + h - 0.032, label, fontsize=9.5, fontweight="bold", color=TEXT_MUTED)
-    fig.text(x + 0.016, y + h - 0.082, value, fontsize=22, fontweight="bold", color=accent)
-    fig.text(x + 0.016, y + 0.016, sub, fontsize=8.3, color=TEXT_MUTED)
+    fig.text(x + 0.018, y + h - 0.036, label, fontsize=10.5, fontweight="bold", color=TEXT_MUTED)
+    fig.text(x + 0.018, y + h - 0.095, value, fontsize=27, fontweight="bold", color=accent)
+    fig.text(x + 0.018, y + 0.020, sub, fontsize=9.2, color=TEXT_MUTED)
 
 
 def render_winrate_dashboard(data: dict, out_path: Path) -> None:
-    """Render Current Algorithm Win-Rate Dashboard graphic."""
+    """Render a clean, easy-to-read Current Algorithm Win Rate dashboard."""
     _setup_style()
-    intra = data["current_intraday_60d"]
-    bt25 = data["backtest_25y"]
-    oos = intra["oos_walk_forward"]
-    per_ticker = pd.DataFrame(intra["per_ticker"])
+    v2 = data["current_intraday_60d"]
+    v1 = data.get("v1_baseline_60d", v2)
+    sp500_v2 = data.get("sp500_v2_60d", v2)
+    oos_v2 = v2["oos_walk_forward"]
+    oos_v1 = v1["oos_walk_forward"]
 
-    fig = plt.figure(figsize=(15.5, 10.2), dpi=220)
+    per_ticker = pd.DataFrame(v2["per_ticker"])
+    active_tickers = per_ticker[per_ticker["is_active_signal"]].sort_values("win_probability", ascending=False)
+
+    fig = plt.figure(figsize=(14.5, 8.6), dpi=220)
 
     # Header
     fig.text(
-        0.035,
-        0.955,
-        "NewsTrader  |  Algorithm Win-Rate & Signal Quality Dashboard",
-        fontsize=18,
+        0.04,
+        0.945,
+        "NewsTrader  |  Current Algorithm Win Rate",
+        fontsize=20,
         fontweight="bold",
         color=TEXT_PRIMARY,
     )
     fig.text(
-        0.035,
-        0.927,
+        0.04,
+        0.910,
         (
-            f"Live 60-Day 5-Min Intraday Optimizer ({intra['tickers_evaluated']} active tickers)  •  "
-            f"25-Year Walk-Forward Validation ({bt25['start_year']}–{bt25['end_year']}, {bt25['total_trade_days']:,} trade-days)"
+            f"Live 60-day intraday scan across {v2['tickers_evaluated']} tracked stocks  •  "
+            f"v2 uses 5-year history, S&P 500 focus & tighter profit targets"
         ),
-        fontsize=10.5,
+        fontsize=11,
         color=TEXT_MUTED,
     )
 
-    # 4 KPI Cards across top
-    card_y = 0.775
-    card_h = 0.125
-    card_w = 0.218
-    gap = 0.018
-    x0 = 0.035
-
-    active_oos = oos["active"]
-    r25_act = bt25["regimes"]["active_signal_gate"]
-    r25_all = bt25["regimes"]["all_days"]
+    # 3 Big KPI Cards
+    card_y = 0.735
+    card_h = 0.145
+    card_w = 0.292
+    gap = 0.022
+    x0 = 0.04
 
     _draw_kpi_card(
         fig,
@@ -146,10 +155,10 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         card_y,
         card_w,
         card_h,
-        "CURRENT ACTIVE SIGNAL WIN RATE",
-        f"{intra['active_mean_win_prob']:.1f}%",
-        f"{intra['active_signal_count']}/{intra['tickers_evaluated']} tickers (WP≥50%, EV>0) • EV {intra['active_mean_ev_pct']:+.3f}%",
-        EMERALD_BRIGHT,
+        "ACTIVE TRADE SIGNALS (CURRENT)",
+        f"{v2['active_mean_win_prob']:.1f}%",
+        f"{v2['active_signal_count']} qualifying stocks  •  +{v2['active_mean_ev_pct']:.3f}% avg expected return",
+        GREEN,
     )
     _draw_kpi_card(
         fig,
@@ -157,9 +166,9 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         card_y,
         card_w,
         card_h,
-        "OOS 5-MIN WALK-FORWARD (ACTIVE)",
-        f"{active_oos['hit_tp_win_rate']:.1f}%",
-        f"Hit-TP ({active_oos['pos_net_rate']:.1f}% net-green) • N={active_oos['n']} OOS sessions",
+        "OUT-OF-SAMPLE TESTED (UNSEEN DAYS)",
+        f"{oos_v2['active']['hit_tp_win_rate']:.1f}%",
+        f"{oos_v2['active']['pos_net_rate']:.1f}% finished profitable  •  +{oos_v2['active']['mean_net_ret_pct']:.3f}% avg return",
         CYAN,
     )
     _draw_kpi_card(
@@ -168,148 +177,89 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         card_y,
         card_w,
         card_h,
-        "UNIVERSE MEAN WIN PROBABILITY",
-        f"{intra['universe_mean_win_prob']:.1f}%",
-        f"All {intra['tickers_evaluated']} tickers • {intra['positive_ev_tickers']}/{intra['tickers_evaluated']} positive EV ({intra['universe_mean_ev_pct']:+.3f}%)",
+        "S&P 500 ALL-STOCK AVERAGE",
+        f"{sp500_v2['universe_mean_win_prob']:.1f}%",
+        f"Across {sp500_v2['tickers_evaluated']} S&P 500 stocks  •  {v2['universe_mean_win_prob']:.1f}% across all {v2['tickers_evaluated']}",
         AMBER,
     )
-    _draw_kpi_card(
-        fig,
-        x0 + 3 * (card_w + gap),
-        card_y,
-        card_w,
-        card_h,
-        "25-YEAR ACTIVE GATE WIN RATE",
-        f"{r25_act['win_cons']:.1f}%–{r25_act['win_calib']:.1f}%",
-        f"Conservative–Calibrated • All days: {r25_all['win_cons']:.1f}%–{r25_all['win_calib']:.1f}%",
-        PURPLE,
-    )
 
-    # Panel 1 (Bottom-Left): Win-Probability Distribution across all 74 tickers
-    ax1 = fig.add_axes([0.045, 0.08, 0.28, 0.62])
-    bins = np.arange(0, 76, 5)
-    vals = per_ticker["win_probability"].to_numpy(float)
-    active_vals = per_ticker[per_ticker["is_active_signal"]]["win_probability"].to_numpy(float)
-    caution_vals = per_ticker[~per_ticker["is_active_signal"]]["win_probability"].to_numpy(float)
+    # Left Panel: Before vs After v2 Upgrade (Out-of-Sample Unseen Days)
+    ax_left = fig.add_axes([0.055, 0.11, 0.41, 0.54])
+    labels = [
+        "v1 Old Model\n(All Stocks)",
+        "v1 Old Model\n(Active Signals)",
+        "v2 New Model\n(All Stocks)",
+        "v2 New Model\n(Active Signals)",
+    ]
+    vals = [
+        oos_v1["all"]["hit_tp_win_rate"],
+        oos_v1["active"]["hit_tp_win_rate"],
+        oos_v2["all"]["hit_tp_win_rate"],
+        oos_v2["active"]["hit_tp_win_rate"],
+    ]
+    colors = [SLATE, AMBER, CYAN, GREEN]
 
-    ax1.hist(
-        [caution_vals, active_vals],
-        bins=bins,
-        stacked=True,
-        color=[AMBER, EMERALD_BRIGHT],
-        alpha=0.88,
-        edgecolor=BG_CANVAS,
-        linewidth=1.1,
-        label=[f"Caution Gate ({len(caution_vals)})", f"Active Signal Gate ({len(active_vals)})"],
-    )
-    ax1.axvline(50.0, color=EMERALD_BRIGHT, linestyle="--", linewidth=1.6, label="50% Active Gate Threshold")
-    ax1.axvline(
-        intra["universe_mean_win_prob"],
-        color=CYAN,
-        linestyle=":",
-        linewidth=1.6,
-        label=f"Universe Mean ({intra['universe_mean_win_prob']:.1f}%)",
-    )
-    ax1.set_title("Current 60d Win-Rate Distribution", fontsize=12, fontweight="bold", pad=12, loc="left")
-    ax1.set_xlabel("Empirical TP-Before-SL Win Probability (%)", fontsize=9.5, labelpad=8)
-    ax1.set_ylabel("Number of Tickers", fontsize=9.5)
-    ax1.set_xlim(0, 75)
-    ax1.grid(True, axis="y", alpha=0.6)
-    ax1.legend(loc="upper left", frameon=True, facecolor=BG_CARD_ALT, edgecolor=BORDER, fontsize=8.3)
+    x_pos = np.arange(len(labels))
+    bars = ax_left.bar(x_pos, vals, width=0.52, color=colors, edgecolor=BG_CANVAS, linewidth=1.2)
+    ax_left.axhline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.1, alpha=0.75)
+    ax_left.text(-0.42, 50.8, "50%", fontsize=9, color=TEXT_MUTED, ha="left")
 
-    # Panel 2 (Center): Top 15 Tickers by Current Win Probability
-    ax2 = fig.add_axes([0.385, 0.08, 0.28, 0.62])
-    top15 = per_ticker.sort_values("win_probability", ascending=False).head(15).iloc[::-1]
-    y_pos = np.arange(len(top15))
-    colors = [EMERALD_BRIGHT if act else AMBER for act in top15["is_active_signal"]]
-
-    ax2.barh(y_pos, top15["win_probability"], color=colors, height=0.64, alpha=0.90, edgecolor=BG_CANVAS)
-    ax2.axvline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.0, alpha=0.7)
-    ax2.set_yticks(y_pos)
-    ax2.set_yticklabels(top15["ticker"], fontsize=9.2, fontweight="bold", color=TEXT_PRIMARY)
-    ax2.set_xlim(0, 86)
-    ax2.set_xlabel("Win Probability (%)", fontsize=9.5, labelpad=8)
-    ax2.set_title("Top 15 Tickers (Live 60d 5-Min Model)", fontsize=12, fontweight="bold", pad=12, loc="left")
-    ax2.grid(True, axis="x", alpha=0.6)
-
-    for idx, (_, row) in enumerate(top15.iterrows()):
-        ax2.text(
-            row["win_probability"] + 1.0,
-            idx,
-            f"{row['win_probability']:.1f}%  (EV {row['expected_return_pct']:+.2f}%)",
-            va="center",
-            fontsize=8.0,
+    for bar, val in zip(bars, vals):
+        ax_left.text(
+            bar.get_x() + bar.get_width() / 2,
+            val + 1.4,
+            f"{val:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=12,
+            fontweight="bold",
             color=TEXT_PRIMARY,
         )
 
-    # Panel 3 (Right): Regime & Gate Comparison Across Horizons
-    ax3 = fig.add_axes([0.725, 0.08, 0.245, 0.62])
-    categories = [
-        "60d 5m\nIn-Sample",
-        "60d 5m\nOOS Hit-TP",
-        "60d 5m\nOOS Green",
-        "25y Daily\nConserv.",
-        "25y Daily\nCalibrated",
-    ]
-    active_series = [
-        intra["active_mean_win_prob"],
-        oos["active"]["hit_tp_win_rate"],
-        oos["active"]["pos_net_rate"],
-        r25_act["win_cons"],
-        r25_act["win_calib"],
-    ]
-    all_series = [
-        intra["universe_mean_win_prob"],
-        oos["all"]["hit_tp_win_rate"],
-        oos["all"]["pos_net_rate"],
-        r25_all["win_cons"],
-        r25_all["win_calib"],
-    ]
-    caution_series = [
-        intra["caution_mean_win_prob"],
-        oos["caution"]["hit_tp_win_rate"],
-        oos["caution"]["pos_net_rate"],
-        bt25["regimes"]["caution_gate"]["win_cons"],
-        bt25["regimes"]["caution_gate"]["win_calib"],
-    ]
+    ax_left.set_xticks(x_pos)
+    ax_left.set_xticklabels(labels, fontsize=9.8)
+    ax_left.set_ylim(0, 72)
+    ax_left.set_ylabel("Win Rate on Unseen Days (%)", fontsize=10.5)
+    ax_left.set_title("v1 vs. v2 Win Rate (Out-of-Sample Test)", fontsize=13.5, fontweight="bold", pad=14, loc="left")
+    ax_left.grid(True, axis="y", alpha=0.55)
+    ax_left.spines["top"].set_visible(False)
+    ax_left.spines["right"].set_visible(False)
 
-    x_idx = np.arange(len(categories))
-    w = 0.25
-    b1 = ax3.bar(x_idx - w, active_series, width=w, color=EMERALD_BRIGHT, label="Active Signal Gate (WP≥50%)")
-    b2 = ax3.bar(x_idx, all_series, width=w, color=CYAN, label="Universe Mean (All Tickers)")
-    b3 = ax3.bar(x_idx + w, caution_series, width=w, color=AMBER, label="Caution Gate (WP<50%)")
+    # Right Panel: Top 10 Qualifying Active Trade Signals
+    ax_right = fig.add_axes([0.555, 0.11, 0.405, 0.54])
+    top10 = active_tickers.head(10).iloc[::-1]
+    y_pos = np.arange(len(top10))
 
-    ax3.axhline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.0, alpha=0.7)
-    ax3.set_xticks(x_idx)
-    ax3.set_xticklabels(categories, fontsize=8.0)
-    ax3.set_ylim(0, 72)
-    ax3.set_ylabel("Win Rate (%)", fontsize=9.5)
-    ax3.set_title("Signal Gate Separation Across Horizons", fontsize=12, fontweight="bold", pad=12, loc="left")
-    ax3.grid(True, axis="y", alpha=0.6)
-    ax3.legend(loc="upper right", frameon=True, facecolor=BG_CARD_ALT, edgecolor=BORDER, fontsize=7.8)
+    ax_right.barh(y_pos, top10["win_probability"], color=GREEN, alpha=0.90, height=0.62, edgecolor=BG_CANVAS)
+    ax_right.axvline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.1, alpha=0.75)
+    ax_right.set_yticks(y_pos)
+    ax_right.set_yticklabels(top10["ticker"], fontsize=10.5, fontweight="bold", color=TEXT_PRIMARY)
+    ax_right.set_xlim(0, 86)
+    ax_right.set_xlabel("Win Probability (%)", fontsize=10.5)
+    ax_right.set_title("Top 10 Active Trade Signals Today", fontsize=13.5, fontweight="bold", pad=14, loc="left")
+    ax_right.grid(True, axis="x", alpha=0.55)
+    ax_right.spines["top"].set_visible(False)
+    ax_right.spines["right"].set_visible(False)
 
-    for bar in b1:
-        h_val = bar.get_height()
-        ax3.text(
-            bar.get_x() + bar.get_width() / 2,
-            h_val + 1.1,
-            f"{h_val:.1f}%",
-            ha="center",
-            va="bottom",
-            fontsize=7.0,
+    for idx, (_, row) in enumerate(top10.iterrows()):
+        ax_right.text(
+            row["win_probability"] + 1.2,
+            idx,
+            f"{row['win_probability']:.1f}%  (+{row['expected_return_pct']:.2f}% EV)",
+            va="center",
+            fontsize=9.3,
+            color=TEXT_PRIMARY,
             fontweight="bold",
-            color=EMERALD_BRIGHT,
-            bbox=dict(boxstyle="round,pad=0.12", facecolor=BG_CARD, edgecolor="none", alpha=0.85),
         )
 
     fig.text(
-        0.035,
-        0.015,
+        0.04,
+        0.025,
         (
-            f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d')} from live Yahoo Finance OHLCV  •  "
-            "4 bps round-trip slippage  •  Conservative tie-breaker assumes SL triggers before TP on same-candle dual touches."
+            f"Updated {datetime.now(timezone.utc).strftime('%Y-%m-%d')} from live Yahoo Finance data  •  "
+            "Includes 0.04% round-trip slippage  •  Active Signals require ≥52% win rate & positive expected return."
         ),
-        fontsize=8.2,
+        fontsize=9,
         color=TEXT_MUTED,
     )
 
@@ -319,185 +269,131 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
 
 
 def render_25y_timeline(data: dict, out_path: Path) -> None:
-    """Render 25-Year Historical Walk-Forward Backtest & Regime Breakdown graphic."""
+    """Render a simple, high-clarity 25-Year Historical Track Record graphic."""
     _setup_style()
-    intra = data["current_intraday_60d"]
     bt25 = data["backtest_25y"]
     ann = pd.DataFrame(bt25["annual"])
+    reg = bt25["regimes"]
 
-    fig = plt.figure(figsize=(15.5, 9.8), dpi=220)
+    fig = plt.figure(figsize=(14.5, 8.6), dpi=220)
 
     fig.text(
-        0.04,
-        0.952,
-        "NewsTrader  |  25-Year Walk-Forward Backtest (2002–2026)",
-        fontsize=18,
+        0.045,
+        0.945,
+        f"NewsTrader  |  25-Year Historical Win Rate ({bt25['start_year']}–{bt25['end_year']})",
+        fontsize=20,
         fontweight="bold",
         color=TEXT_PRIMARY,
     )
     fig.text(
-        0.04,
-        0.922,
+        0.045,
+        0.910,
         (
-            f"Strictly out-of-sample rolling 60-day optimization across {bt25['tickers_tested']} equities "
-            f"({bt25['total_trade_days']:,} trade-days)  •  Dynamic IPO entry after 252-day warmup"
+            f"Walk-forward test across {bt25['tickers_tested']} stocks ({bt25['total_trade_days']:,} trade-days)  •  "
+            f"No future data used; stocks enter after 1 year of history"
         ),
-        fontsize=10.5,
+        fontsize=11,
         color=TEXT_MUTED,
     )
 
-    # Top Panel: Annual Win-Rate Trajectory (2002–2026)
-    ax_top = fig.add_axes([0.055, 0.49, 0.89, 0.38])
+    # Top Panel: Simple 2-line yearly win-rate chart
+    ax_top = fig.add_axes([0.06, 0.48, 0.90, 0.37])
     yrs = ann["year"].to_numpy(int)
-    w_cons = ann["win_cons"].to_numpy(float)
-    w_calib = ann["win_calib"].to_numpy(float)
+    w_all = ann["win_calib"].to_numpy(float)
     w_act = ann["active_win_calib"].to_numpy(float)
-    n_tickers = ann["tickers"].to_numpy(int)
-
-    ax_top.fill_between(yrs, w_cons, w_calib, color=CYAN, alpha=0.22, label="Universe Win-Rate Band (Conservative SL-First → 5m-Calibrated)")
-    ax_top.plot(yrs, w_cons, color=CYAN, linewidth=1.6, linestyle="--", alpha=0.8, label="Universe Conservative (SL-First)")
-    ax_top.plot(yrs, w_calib, color=CYAN, linewidth=2.4, marker="o", markersize=4.5, label="Universe 5m-Calibrated")
-
     valid_act = ~np.isnan(w_act)
+
     ax_top.plot(
         yrs[valid_act],
         w_act[valid_act],
-        color=EMERALD_BRIGHT,
-        linewidth=2.5,
-        marker="s",
-        markersize=4.5,
-        label="Active Signal Gate (5m-Calibrated, WP≥50% & EV>0)",
+        color=GREEN,
+        linewidth=2.8,
+        marker="o",
+        markersize=5,
+        label=f"Active Signals (25y Avg: {reg['active_signal_gate']['win_calib']:.1f}%)",
     )
-    ax_top.axhline(50.0, color=TEXT_MUTED, linestyle=":", linewidth=1.1, alpha=0.8)
+    ax_top.plot(
+        yrs,
+        w_all,
+        color=CYAN,
+        linewidth=2.4,
+        marker="o",
+        markersize=4.2,
+        label=f"All Market Days (25y Avg: {reg['all_days']['win_calib']:.1f}%)",
+    )
+    ax_top.axhline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.1, alpha=0.75)
 
-    # Market regime annotations (exact plotted coordinates)
     yr_map = {int(r["year"]): r for _, r in ann.iterrows()}
-    annotations = [
-        (2008, yr_map[2008]["win_cons"], "2008 GFC\n(43.0% Calib.)", (2008, 30.8)),
-        (2020, yr_map[2020]["win_cons"], "2020 COVID\n(45.3% Calib.)", (2020, 32.0)),
-        (2023, yr_map[2023]["win_calib"], "2023 AI Rally\n(49.1% Univ.)", (2022.3, 60.8)),
-    ]
-    for x_pt, y_pt, text_str, xy_text in annotations:
+    for yr_pt, label_txt, xy_txt in [
+        (2008, "2008 Crash", (2008, 37.0)),
+        (2023, "2023 AI Rally", (2023, 62.8)),
+    ]:
+        y_val = yr_map[yr_pt]["win_calib"] if yr_pt == 2008 else yr_map[yr_pt]["active_win_calib"]
         ax_top.annotate(
-            text_str,
-            xy=(x_pt, y_pt),
-            xytext=xy_text,
-            fontsize=8.2,
+            label_txt,
+            xy=(yr_pt, y_val),
+            xytext=xy_txt,
+            fontsize=9.2,
             color=TEXT_PRIMARY,
             ha="center",
             bbox=dict(boxstyle="round,pad=0.3", facecolor=BG_CARD_ALT, edgecolor=BORDER),
-            arrowprops=dict(arrowstyle="->", color=TEXT_MUTED, lw=1.0),
+            arrowprops=dict(arrowstyle="->", color=TEXT_MUTED, lw=1.1),
         )
 
     ax_top.set_xlim(yrs.min() - 0.5, yrs.max() + 0.5)
-    ax_top.set_ylim(27, 67)
+    ax_top.set_ylim(33, 68)
     ax_top.set_xticks(yrs[::2])
-    ax_top.set_ylabel("Annual Win Rate (%)", fontsize=10)
-    ax_top.set_title("Annual Walk-Forward Win Rate & Active Universe Growth (2002–2026)", fontsize=12.5, fontweight="bold", pad=12, loc="left")
+    ax_top.set_ylabel("Yearly Win Rate (%)", fontsize=10.5)
+    ax_top.set_title("Yearly Win Rate Over 25 Years", fontsize=13.5, fontweight="bold", pad=12, loc="left")
     ax_top.grid(True, alpha=0.55)
+    ax_top.spines["top"].set_visible(False)
+    ax_top.spines["right"].set_visible(False)
+    ax_top.legend(loc="upper left", frameon=True, facecolor=BG_CARD_ALT, edgecolor=BORDER, fontsize=10)
 
-    # Secondary axis for active ticker count
-    ax_top2 = ax_top.twinx()
-    ax_top2.bar(yrs, n_tickers, color=PURPLE, alpha=0.14, width=0.58, label="Active Tickers in Universe")
-    ax_top2.set_ylabel("Active Tickers", fontsize=9.5, color=PURPLE)
-    ax_top2.tick_params(axis="y", colors=PURPLE)
-    ax_top2.set_ylim(0, 125)
-    ax_top2.spines["top"].set_visible(False)
-    ax_top2.spines["right"].set_color(BORDER)
-
-    lines1, labels1 = ax_top.get_legend_handles_labels()
-    lines2, labels2 = ax_top2.get_legend_handles_labels()
-    ax_top.legend(
-        lines1 + lines2,
-        labels1 + labels2,
-        loc="upper left",
-        ncol=2,
-        frameon=True,
-        facecolor=BG_CARD_ALT,
-        edgecolor=BORDER,
-        fontsize=8.1,
-    )
-
-    # Bottom-Left: 25-Year Win Rate by Signal & Catalyst Regime
-    ax_bl = fig.add_axes([0.145, 0.095, 0.345, 0.305])
-    reg = bt25["regimes"]
-    reg_labels = [
-        f"Active Signal Gate\n(N={reg['active_signal_gate']['n']:,})",
-        f"Active + Catalyst\n(N={reg['active_plus_catalyst']['n']:,})",
-        f"All Walk-Forward\n(N={reg['all_days']['n']:,})",
-        f"Caution Gate\n(N={reg['caution_gate']['n']:,})",
-        f"Pre-Open Gap ≥0.6%\n(N={reg['preopen_gap_catalyst']['n']:,})",
+    # Bottom Panel: 4 Clean Horizontal Bars by Trade Type
+    ax_bot = fig.add_axes([0.23, 0.10, 0.73, 0.28])
+    rows = [
+        ("Active Signals Only", reg["active_signal_gate"], GREEN),
+        ("Active Signals + Launch Day", reg["active_plus_catalyst"], GREEN),
+        ("All Trading Days", reg["all_days"], CYAN),
+        ("Gap-Up Open Days (≥0.6%)", reg["preopen_gap_catalyst"], AMBER),
     ]
-    cons_vals = [
-        reg["active_signal_gate"]["win_cons"],
-        reg["active_plus_catalyst"]["win_cons"],
-        reg["all_days"]["win_cons"],
-        reg["caution_gate"]["win_cons"],
-        reg["preopen_gap_catalyst"]["win_cons"],
-    ]
-    calib_vals = [
-        reg["active_signal_gate"]["win_calib"],
-        reg["active_plus_catalyst"]["win_calib"],
-        reg["all_days"]["win_calib"],
-        reg["caution_gate"]["win_calib"],
-        reg["preopen_gap_catalyst"]["win_calib"],
-    ]
+    y_pos = np.arange(len(rows))[::-1]
+    labels = [f"{name}\n({r['n']:,} trades)" for name, r, _ in rows]
+    vals = [r["win_calib"] for _, r, _ in rows]
+    cons = [r["win_cons"] for _, r, _ in rows]
+    bar_colors = [c for _, _, c in rows]
 
-    y_r = np.arange(len(reg_labels))[::-1]
-    h_bar = 0.34
-    ax_bl.barh(y_r + h_bar / 2, calib_vals, height=h_bar, color=EMERALD_BRIGHT, label="5m-Calibrated")
-    ax_bl.barh(y_r - h_bar / 2, cons_vals, height=h_bar, color=CYAN, alpha=0.85, label="Conservative (SL-First)")
-    ax_bl.axvline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.0, alpha=0.7)
-    ax_bl.set_yticks(y_r)
-    ax_bl.set_yticklabels(reg_labels, fontsize=8.4)
-    ax_bl.set_xlim(0, 82)
-    ax_bl.set_xlabel("Win Rate (%)", fontsize=9.5)
-    ax_bl.set_title("25-Year Win Rate by Gate & Regime", fontsize=11.5, fontweight="bold", pad=10, loc="left")
-    ax_bl.grid(True, axis="x", alpha=0.55)
-    ax_bl.legend(loc="lower right", frameon=True, facecolor=BG_CARD_ALT, edgecolor=BORDER, fontsize=7.8)
+    ax_bot.barh(y_pos, vals, height=0.56, color=bar_colors, alpha=0.90, edgecolor=BG_CANVAS)
+    ax_bot.axvline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.1, alpha=0.75)
+    ax_bot.set_yticks(y_pos)
+    ax_bot.set_yticklabels(labels, fontsize=10, fontweight="bold", color=TEXT_PRIMARY)
+    ax_bot.set_xlim(0, 82)
+    ax_bot.set_xlabel("25-Year Win Rate (%)", fontsize=10.5)
+    ax_bot.set_title("25-Year Win Rate by Market Condition", fontsize=13.5, fontweight="bold", pad=12, loc="left")
+    ax_bot.grid(True, axis="x", alpha=0.55)
+    ax_bot.spines["top"].set_visible(False)
+    ax_bot.spines["right"].set_visible(False)
 
-    for yi, cv, calv in zip(y_r, cons_vals, calib_vals):
-        ax_bl.text(calv + 0.8, yi + h_bar / 2, f"{calv:.1f}%", va="center", fontsize=8.1, fontweight="bold", color=EMERALD_BRIGHT)
-        ax_bl.text(cv + 0.8, yi - h_bar / 2, f"{cv:.1f}%", va="center", fontsize=7.9, color=CYAN)
-
-    # Bottom-Right: Highest Long-Horizon Win-Rate Equities + 5m Tie-Break Calibration Note
-    ax_br = fig.add_axes([0.605, 0.095, 0.355, 0.305])
-    pt = pd.DataFrame(bt25["per_ticker"])
-    pt_long = pt[pt["trade_days"] >= 1000].sort_values("win_rate_calib", ascending=False)
-    top8 = pt_long.head(8).iloc[::-1]
-    y_t = np.arange(len(top8))
-
-    ax_br.barh(y_t, top8["win_rate_calib"], color=PURPLE, alpha=0.88, height=0.58, label="5m-Calibrated")
-    ax_br.barh(y_t, top8["win_rate_cons"], color=CYAN, alpha=0.70, height=0.58, label="Conservative (SL-First)")
-    ax_br.axvline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.0, alpha=0.6)
-    ax_br.set_yticks(y_t)
-    ax_br.set_yticklabels([f"{r['ticker']} ({r['start_year']}–{r['end_year']})" for _, r in top8.iterrows()], fontsize=8.4)
-    ax_br.set_xlim(0, 88)
-    ax_br.set_xlabel("25-Year Walk-Forward Win Rate (%)", fontsize=9.5)
-    ax_br.set_title("Highest Long-Horizon Equities (≥1,000 Days)", fontsize=11.5, fontweight="bold", pad=10, loc="left")
-    ax_br.grid(True, axis="x", alpha=0.55)
-    ax_br.legend(loc="lower right", frameon=True, facecolor=BG_CARD_ALT, edgecolor=BORDER, fontsize=7.8)
-
-    for idx, (_, row) in enumerate(top8.iterrows()):
-        ax_br.text(
-            row["win_rate_calib"] + 0.8,
-            idx,
-            f"{row['win_rate_calib']:.1f}%",
+    for yi, v, cv in zip(y_pos, vals, cons):
+        ax_bot.text(
+            v + 1.0,
+            yi,
+            f"{v:.1f}%   (worst-case bound: {cv:.1f}%)",
             va="center",
-            fontsize=8.2,
-            color=TEXT_PRIMARY,
+            fontsize=9.8,
             fontweight="bold",
+            color=TEXT_PRIMARY,
         )
 
-    tp_pct_cal = intra["tie_break_tp_first_prob"] * 100.0
     fig.text(
-        0.04,
-        0.018,
+        0.045,
+        0.025,
         (
-            f"5-Min Empirical Tie-Break Calibration (N={intra['tie_break_both_hit_days']:,} dual-touch days): "
-            f"{tp_pct_cal:.1f}% hit TP before SL  •  Daily-ATR fallback baseline: {bt25['daily_atr_baseline']['all_days_win_calib']:.1f}% calibrated win rate."
+            "Daily bars use 5-minute intraday tie-break calibration for days hitting both TP & SL  •  "
+            "Worst-case bound assumes SL always hits first on same-day dual touches."
         ),
-        fontsize=8.3,
+        fontsize=9,
         color=TEXT_MUTED,
     )
 
@@ -506,8 +402,47 @@ def render_25y_timeline(data: dict, out_path: Path) -> None:
     plt.close(fig)
 
 
+def run_complete_benchmark() -> dict:
+    """Fetch universe data once and compute v2, v1 baseline, S&P 500, and 25y benchmarks."""
+    tickers = get_universe_tickers()
+    snapshots: dict[str, MarketSnapshot] = {}
+    daily_25y: dict[str, pd.DataFrame] = {}
+
+    def _fetch_one(ticker: str) -> tuple[str, MarketSnapshot | None, pd.DataFrame]:
+        snap = fetch_market_snapshot(ticker, timeout=15.0, extended_resources=True)
+        raw_25 = _fetch_yahoo_chart(ticker, interval="1d", range_str="25y", timeout=15.0)
+        df_25 = _chart_to_dataframe(raw_25) if raw_25 else pd.DataFrame()
+        return ticker, snap, df_25
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for ticker, snap, df_25 in pool.map(_fetch_one, tickers):
+            if snap is None:
+                time.sleep(0.25)
+                snap = fetch_market_snapshot(ticker, timeout=15.0, extended_resources=True)
+            if snap is not None:
+                snapshots[ticker] = snap
+            if not df_25.empty:
+                daily_25y[ticker] = df_25
+
+    v2_all = evaluate_current_intraday(snapshots, tight_tp_mode=True, use_extended_resources=True)
+    v1_all = evaluate_current_intraday(snapshots, tight_tp_mode=False, use_extended_resources=False)
+    sp500_snaps = {t: s for t, s in snapshots.items() if is_sp500_ticker(t)}
+    sp500_v2 = evaluate_current_intraday(sp500_snaps, tight_tp_mode=True, use_extended_resources=True)
+
+    tp_first_prob = float(v2_all["tie_break_tp_first_prob"])
+    bt_25y = backtest_25y_daily_walk_forward(daily_25y, tp_first_prob=tp_first_prob)
+
+    return {
+        "universe_size": len(tickers),
+        "current_intraday_60d": v2_all,
+        "v1_baseline_60d": v1_all,
+        "sp500_v2_60d": sp500_v2,
+        "backtest_25y": bt_25y,
+    }
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Backtest NewsTrader 25y + 60d and render README graphics.")
+    parser = argparse.ArgumentParser(description="Backtest NewsTrader and render simple README graphics.")
     parser.add_argument("--from-json", type=Path, default=None, help="Load existing JSON instead of re-fetching.")
     parser.add_argument("--json-out", type=Path, default=ROOT / "assets" / "backtest_results.json")
     parser.add_argument("--assets-dir", type=Path, default=ROOT / "assets")
@@ -516,7 +451,7 @@ def main() -> None:
     if args.from_json:
         data = json.loads(args.from_json.read_text(encoding="utf-8"))
     else:
-        data = run_full_backtest()
+        data = run_complete_benchmark()
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(data, indent=2), encoding="utf-8")
         print(f"Saved backtest results to {args.json_out}")

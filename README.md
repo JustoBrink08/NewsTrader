@@ -2,74 +2,59 @@
 
 Night-before product & platform launch scanner with a quantitative intraday Take Profit (TP) and Stop Loss (SL) optimizer for quick opening-pop scalp trades.
 
-![Active Signal Win Rate](https://img.shields.io/badge/v2_OOS_Active_Win_Rate-57.1%25_TP_%7C_62.1%25_Green-3fb950?style=for-the-badge)
-![v1 Baseline OOS](https://img.shields.io/badge/v1_Baseline_OOS-48.3%25_TP_%7C_50.5%25_Green-58a6ff?style=for-the-badge)
-![25-Year Active Gate](https://img.shields.io/badge/25y_Walk--Forward_Active-50.2%25--54.1%25-bc8cff?style=for-the-badge)
-![Universe Tested](https://img.shields.io/badge/Backtested-294%2C178_Trade--Days_(2002--2026)-d29922?style=for-the-badge)
+![v2 Active Signal Win Rate](https://img.shields.io/badge/Current_Active_Win_Rate-55.6%25_(59.0%25_OOS)-3fb950?style=for-the-badge)
+![v2 Profitable Sessions](https://img.shields.io/badge/OOS_Profitable_Sessions-63.0%25_(+0.099%25_EV)-58a6ff?style=for-the-badge)
+![25-Year Active Gate](https://img.shields.io/badge/25y_Active_Signals-55.6%25_(2002--2026)-bc8cff?style=for-the-badge)
+![Universe Tested](https://img.shields.io/badge/Backtested-294%2C178_Trade--Days-d29922?style=for-the-badge)
 
-## Algorithm Updates (v2): Win-Rate & EV Ablation
+## Current Win Rate & 25-Year Track Record
 
-NewsTrader v2 incorporates three empirically tested enhancements to raise out-of-sample win rate while keeping expected value positive:
-
-1. **Extended Multi-Horizon Resources (`5y` Daily + `730d` 1-Hour Intraday Prior)**: Pulls 5 years of daily OHLCV (for cleaner ATR and catalyst-pop baselines) plus 2 years of 1-hour opening-window bars weighted at `0.05` per session prior to the 60-day 5-minute window. This prevents overfitting to noisy 40-day 5m samples and flips out-of-sample Active Signal EV positive.
-2. **S&P 500 Universe Focus (`sp500_only=True` by default on `scan`)**: Focuses automated launch alerts on liquid S&P 500 constituents (52 of the 76 mapped tickers in `KNOWN_ENTITIES`), reducing thin-liquidity gap drag in recent 60-day intraday sessions (`-0.077%` vs `-0.090%` universe EV).
-3. **Tighter Scalp TP + Active-Signal Leverage (`tight_tp_mode=True`)**: Scales the candidate TP grid by `0.80×` with a `0.55` minimum TP:SL floor and a higher Active Signal gate (`win_probability >= 52%` and `EV > +0.02%`), granting up to `12.0x` suggested leverage on validated Active Signals while throttling Caution setups to `1.0x–2.5x`.
-
-| 60-Day 5-Min OOS Walk-Forward Variant | Universe Hit-TP | Universe Net-Green | Universe EV | Active Hit-TP | Active Net-Green | Active EV | Active Levered EV |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **v1 Baseline** (`1y` 1d + `60d` 5m, All 74, `RR ≥ 0.75`) | 35.88% | 43.65% | -0.0859% | 48.33% | 50.48% | -0.0383% | -0.463% |
-| **1. More Resources Only** (`5y` 1d + `2y` 1h prior) | 40.27% | 48.04% | -0.0877% | — | — | — | — |
-| **2. S&P 500 Only** (52 S&P 500 tickers) | 37.60% | 45.10% | -0.0796% | 47.00% | 48.67% | -0.0689% | -0.711% |
-| **3a. Tighter TP Only** (`RR ≥ 0.45`, `0.85×` TP) | 55.88% | 57.50% | -0.1052% | 59.17% | 60.56% | -0.0567% | -0.616% |
-| **3b. Micro-TP Only** (`RR ≥ 0.35`, `0.70×` TP) | 61.82% | 63.04% | -0.1104% | 64.12% | 65.38% | -0.0841% | -0.703% |
-| **v2 Combined (S&P 500 + `0.05×` `2y` 1h + Tighter TP `RR ≥ 0.55`)** | **51.25%** | **55.48%** | **-0.0768%** | **57.14%** | **62.14%** | **+0.0945%** | **+0.604%** |
-| **v2 Combined (All 74 + `0.05×` `2y` 1h + Tighter TP `RR ≥ 0.55`)** | **50.61%** | **54.32%** | -0.0903% | **58.75%** | **63.12%** | **+0.1144%** | **+0.806%** |
-
-> **Why the combination matters:** Reducing TP alone (`3a`/`3b`) boosts win rate to `56%–64%` but makes net EV negative because larger stop losses and `4 bps` slippage overwhelm small wins. Pairing moderate TP tightening (`RR ≥ 0.55`, `0.80×` scale) with the `5y` daily + `2y` 1h regularizer filters out overfitted setups and restores positive out-of-sample Active Signal expectancy (`+0.095%` unlevered / `+0.604%` levered on S&P 500). Over 5-year and 25-year daily horizons, S&P 500 filtering alone is roughly neutral (`45.76%` vs `46.21%` 25y calibrated), so `--all-tickers` remains available on `scan`.
-
-## Baseline Win Rate & 25-Year Historical Backtest
-
-The charts and table below show the full baseline benchmark (v1 optimizer) across all 74 active tickers in `KNOWN_ENTITIES` and the 25-year walk-forward backtest (`2002–2026`):
+NewsTrader splits setups into **Active Signals** (stocks clearing both **≥ 52% win probability** and **> +0.02% expected return**, where full suggested leverage is enabled) and **Caution Setups** (throttled to `1.0x–2.5x` leverage).
 
 <p align="center">
-  <img src="assets/winrate_dashboard.png" alt="NewsTrader Algorithm Win-Rate & Signal Quality Dashboard" width="100%">
+  <img src="assets/winrate_dashboard.png" alt="NewsTrader Current Algorithm Win Rate" width="100%">
 </p>
 
-| Evaluation Horizon | Segment | Sample Size | Win Rate (TP / Primary) | Additional Detail |
+### How v2 Improved the Win Rate
+
+| Model Version | What It Uses | All Stocks (Unseen OOS Days) | Active Signals (Unseen OOS Days) | Active Signal Avg Return |
 | --- | --- | --- | --- | --- |
-| **Live 60-Day 5-Min Optimizer** | **Active Signal Gate** (`WP ≥ 50%, EV > 0`) | 16 / 74 tickers | **57.3%** | Mean EV **+0.159%**, Mean R:R **0.99** (top: DIS 69.9%, LLY 65.0%) |
-| **Live 60-Day 5-Min Optimizer** | Universe All Tickers | 74 tickers | **39.3%** | Median **37.8%**, 55/74 positive EV (mean **+0.077%**) |
-| **60-Day 5-Min Walk-Forward OOS** | **Active Signal Gate** (last ~20d OOS) | 420 sessions | **48.3%** Hit-TP | **50.5%** net-green incl. 2h time-stops (vs **28.2%** Caution Hit-TP) |
-| **25-Year Daily Walk-Forward** | **Active Signal Gate** (2002–2026) | 25,408 trade-days | **50.2% – 54.1%** | Conservative SL-first lower bound to 5m-calibrated resolution |
-| **25-Year Daily Walk-Forward** | Universe All Days (2002–2026) | 294,178 trade-days | **41.7% – 45.9%** | Daily-ATR fallback baseline: **44.2%** calibrated |
+| **v1 (Legacy)** | `1y` daily + `60d` 5m bars, wider TP (`RR ≥ 0.75`) | 33.7% Hit-TP *(41.8% green)* | 46.4% Hit-TP *(50.0% green)* | -0.024% / trade |
+| **v2 (Current)** | `5y` daily + `2y` 1h prior + `60d` 5m bars, tighter TP (`0.80×`, `RR ≥ 0.55`) | **56.5%** Hit-TP *(59.0% green)* | **59.0%** Hit-TP *(63.0% green)* | **+0.099%** / trade |
+| **v2 (S&P 500 Filter)** | v2 restricted to S&P 500 stocks (`52` mapped tickers) | **57.6%** Hit-TP *(60.1% green)* | **57.8%** Hit-TP *(62.2% green)* | **+0.078%** / trade |
+
+- **More historical context (`5y` daily + `730d` 1h prior):** Blending 2 years of hourly opening windows (`0.05` weight) with 60 days of 5-minute bars prevents overfitting to noisy 40-day windows and turns out-of-sample expected return positive.
+- **Tighter Take Profit + Active leverage gating:** Scaling TP targets by `0.80×` (`RR ≥ 0.55`) captures quick opening pops more reliably while reserving up to `12.0x` suggested leverage exclusively for verified positive-EV signals.
+- **S&P 500 default on `scan` / `watch`:** Filters launch alerts against the full ~503-stock S&P 500 index (`SP500_KNOWN_TICKERS`), improving overall unseen-day hit rates while keeping `--all-tickers` one flag away.
+
+### 25-Year Historical Backtest (2002–2026)
 
 <p align="center">
-  <img src="assets/backtest_25y_timeline.png" alt="NewsTrader 25-Year Walk-Forward Backtest Timeline (2002-2026)" width="100%">
+  <img src="assets/backtest_25y_timeline.png" alt="NewsTrader 25-Year Historical Win Rate (2002-2026)" width="100%">
 </p>
 
 <details>
-<summary>Backtest Methodology & Assumptions</summary>
+<summary>Backtest Methodology & Reproduction</summary>
 
-- **Zero-Lookahead Walk-Forward**: Every ticker enters after a 252-trading-day warmup (so post-2001 IPOs such as `GOOGL`, `TSLA`, `META`, `PLTR`, and `FIG` join dynamically without survivorship distortion). Parameters are re-optimized every 20 trading days strictly on the trailing 60-day window using `optimizer.py`'s Sharpe/Kelly/Win-Rate objective, falling back to the Daily-ATR rule when no positive-EV cell passes.
-- **Slippage & Tie-Breaker**: Deducts `4 bps` (`0.04%`) round-trip slippage per trade. On daily candles where both TP and SL fall inside `[Low, High]` (`7.4%–10.4%` of days), the **Conservative** metric assumes SL triggers first; the **5m-Calibrated** metric applies the empirical intraday split observed across `888` dual-touch sessions in the 60-day 5-minute dataset (**51.7%** hit TP before SL).
-- **Intraday vs. 25-Year Data**: Yahoo Finance provides up to 60 days of 5-minute bars and 25+ years of daily OHLCV. Because 25-year historical social/news feeds are unavailable, long-horizon catalyst regimes are proxied using pre-open gaps (`>= +0.6%`) and volume surges (`>= 1.5x` 20-day SMA). `EA` and `ROKU` lacked complete Yahoo daily/snapshot history at run time (`74/76` tickers evaluated).
-- **Reproduce**: Run `python3 scripts/generate_backtest_graphics.py` to re-run the live 60-day + 25-year backtest, update `assets/backtest_results.json`, and regenerate both charts.
+- **Zero-Lookahead Walk-Forward:** Each stock enters after a 252-trading-day warmup (so post-2001 IPOs join dynamically without survivorship bias), re-optimizing every 20 trading days strictly on trailing data.
+- **Slippage & Tie-Breaker:** Every simulated trade deducts `0.04%` (`4 bps`) round-trip slippage. Because daily bars lack minute-level ordering on days where both TP and SL fall inside `[Low, High]`, charts show the **5m-calibrated** win rate (using the empirical dual-touch split observed on 5-minute bars) alongside the **worst-case bound** (assuming SL always hits first).
+- **Data Notes:** Yahoo Finance provides 60 days of 5m bars and 25+ years of daily OHLCV; historical catalyst sessions are proxied using pre-open gaps (`≥ +0.6%`) and volume surges (`≥ 1.5x` 20-day average). `74` of `76` mapped tickers had complete daily/intraday data (`EA` and `ROKU` were excluded due to incomplete Yahoo daily history).
+- **Reproduce Charts:** Run `python3 scripts/generate_backtest_graphics.py` (requires `matplotlib`) to re-run the benchmark, update `assets/backtest_results.json`, and regenerate both PNGs.
 
 </details>
 
 ## What It Does
 
-1. **Multi-Platform Discovery (Runs From Your Computer)**:
-   - **Web & News Search**: DuckDuckGo HTML search + Google News RSS targeted at tomorrow's date and `"launches tomorrow"` / `"releases tomorrow"` phrases.
-   - **Blogs, Articles & Company PR**: TechCrunch, The Verge, Ars Technica, VentureBeat, 9to5Mac, 9to5Google, Engadget, Product Hunt, PR Newswire, GlobeNewswire, Yahoo Finance, MarketWatch, and SEC EDGAR Form 8-K filings.
-   - **Social Media**: Reddit (search + key tech/investing subreddits), Bluesky public feed search, Hacker News Algolia API, and X/Twitter via web search.
-2. **Night-Before Launch Detector & Stock Mapper**:
-   - Filters out stale articles and rumors, verifies that the launch window is tomorrow (or the next trading day), clusters cross-platform buzz, and maps products/companies to publicly traded stock tickers (filtering `scan` alerts to S&P 500 constituents by default, toggleable via `--all-tickers`).
+1. **Multi-Platform Launch Discovery**:
+   - **Web & News**: DuckDuckGo HTML search and Google News RSS targeted at tomorrow's date and `"launches tomorrow"` / `"releases tomorrow"` queries.
+   - **Tech Blogs, PR & Filings**: TechCrunch, The Verge, Ars Technica, VentureBeat, 9to5Mac, 9to5Google, Engadget, Product Hunt, PR Newswire, GlobeNewswire, Yahoo Finance, MarketWatch, and SEC EDGAR Form 8-K filings.
+   - **Social Media**: Reddit, Bluesky public search, Hacker News Algolia API, and X/Twitter via web search.
+2. **Night-Before Detector & Stock Mapper**:
+   - Rejects stale articles and rumors, verifies next-day / next-trading-day timing, disambiguates product/company names to public tickers, and filters `scan`/`watch` alerts to S&P 500 stocks by default (`--all-tickers` to include non-S&P stocks).
 3. **Quantitative TP / Stop Loss Optimizer**:
-   - Pulls 5-year daily OHLCV, 60-day 5-minute intraday bars, and 2-year (730-day) 1-hour opening-window priors from Yahoo Finance.
-   - Simulates tight opening-window scalps across historical sessions (weighting high-volume/gap catalyst days higher and blending the `2y` 1h prior at `0.05` weight) with a conservative tie-breaker and `4 bps` slippage deduction.
-   - Uses tight-TP scalp sizing (`0.80×` TP grid, `RR ≥ 0.55`) with an Active Signal gate (`win_probability >= 52%`, `EV > +0.02%`) that scales suggested leverage up to `12.0x` on validated setups and throttles Caution setups to `1.0x–2.5x`.
-   - Outputs exact **TP points**, **SL points**, target prices, empirical win probability, risk:reward, and leverage/gap execution notes.
+   - Pulls `5y` daily OHLCV, `60d` 5-minute bars, and `730d` 1-hour priors per stock.
+   - Simulates opening-window scalps with catalyst-day weighting, `0.04%` round-trip slippage, and post-boost TP re-evaluation so reported win probabilities and expected returns match the exact printed target price.
+   - Outputs **TP points**, **SL points**, target prices, win probability, risk:reward, time-to-TP, and leverage/gap execution notes.
 
 ## One-Time Setup
 
@@ -79,43 +64,46 @@ From the repository folder, run:
 ./setup.sh
 ```
 
-This creates an isolated `.venv`, installs dependencies, and registers the `newstrader` command so you can run it from **any folder** (including `~`).
+This creates an isolated `.venv`, installs dependencies from `pyproject.toml`, and registers the `newstrader` command globally.
 
-*(Prefer standard `pip` instead? Run `pip3 install -e .` from the repo folder so `newstrader` and `python3 -m newstrader` work from any directory.)*
+*(Prefer `pip` directly? Run `pip3 install -e .` from the repo folder.)*
 
-## Run Options
+## Usage
 
-Choose one of two ways to run NewsTrader:
-
-### 1. Run the Entire Sequence Immediately
-
-Scans all platforms right when you enter the command, detects tomorrow's S&P 500 launches, calculates optimal TP/SL points using v2 extended resources and tight-TP sizing, and displays the results:
+### 1. Run an Immediate Scan
 
 ```bash
 newstrader scan
 ```
 
-Override v2 defaults when needed:
+Useful flags:
 
 ```bash
-newstrader scan --all-tickers     # Include non-S&P 500 tickers
+newstrader scan --all-tickers     # Include non-S&P 500 stocks
 newstrader scan --legacy-tp       # Use v1 wider TP grid (RR >= 0.75)
+newstrader scan --json-output     # Structured JSON output
+```
+
+### 2. Analyze Any Specific Ticker
+
+```bash
 newstrader analyze NVDA --event "Next-gen GPU launch"
 ```
 
-### 2. Set Up Nightly Notifications
+### 3. Nightly Scheduled Alerts (`watch`)
 
-Keeps running and automatically executes the full scan every night at your chosen time (24-hour `HH:MM`), displaying alerts and sending a macOS desktop notification:
+Runs a scan every night at your chosen 24-hour `HH:MM` time (DST-safe) and triggers a macOS notification when setups are found:
 
 ```bash
 newstrader watch --time 20:00
+newstrader watch --time 20:00 --all-tickers --run-now
 ```
 
 ## Optional Configuration
 
-Copy `.env.example` to `.env` if you want to enable optional Gemini AI summarization (`GEMINI_API_KEY`) or customize defaults. No API keys are required to run.
+Copy `.env.example` to `.env` to enable optional Gemini AI summaries (`GEMINI_API_KEY`) or customize defaults. No API keys are required.
 
-Supported environment overrides:
-- `NEWSTRADER_SP500_ONLY=true` — restrict `scan` / `watch` alerts to S&P 500 tickers (`false` to scan all tickers)
-- `NEWSTRADER_EXTENDED_RESOURCES=true` — fetch `5y` daily + `730d` 1h intraday priors alongside `60d` 5m bars
-- `NEWSTRADER_TIGHT_TP_MODE=true` — enable `0.80×` tight-TP scalp grid and up to `12.0x` Active Signal leverage (`false` for legacy v1 grid)
+Environment overrides:
+- `NEWSTRADER_SP500_ONLY=true` — limit `scan` / `watch` to S&P 500 stocks (`false` for all stocks)
+- `NEWSTRADER_EXTENDED_RESOURCES=true` — use `5y` daily + `730d` 1h intraday priors alongside `60d` 5m bars
+- `NEWSTRADER_TIGHT_TP_MODE=true` — use `0.80×` tight-TP grid and up to `12.0x` Active Signal leverage (`false` for v1)
