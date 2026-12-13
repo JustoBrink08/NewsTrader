@@ -1,0 +1,119 @@
+"""Command-line interface for NewsTrader."""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime, timedelta
+
+import click
+
+from newstrader.config import Settings
+from newstrader.display import render_alerts, send_macos_notification
+from newstrader.pipeline import run_analyze_ticker, run_scan
+
+
+@click.group()
+def main() -> None:
+    """NewsTrader: Night-before launch catalyst scanner & leveraged TP/SL optimizer."""
+
+
+@main.command()
+@click.option("--query", "-q", default=None, help="Extra search query or sector to include.")
+@click.option("--min-confidence", type=float, default=None, help="Minimum launch confidence (0-1).")
+@click.option("--max-results", type=int, default=None, help="Max alerts to display.")
+@click.option("--json-output", is_flag=True, help="Output structured JSON instead of formatted text.")
+@click.option("--notify/--no-notify", default=True, help="Send macOS notification if alerts are found.")
+def scan(
+    query: str | None,
+    min_confidence: float | None,
+    max_results: int | None,
+    json_output: bool,
+    notify: bool,
+) -> None:
+    """Scan social media, blogs, news, PR wires, and the web for tomorrow's launches."""
+    cfg = Settings()
+    if min_confidence is not None:
+        cfg.min_confidence = min_confidence
+    if max_results is not None:
+        cfg.max_results = max_results
+
+    results, total_items, source_counts = run_scan(settings=cfg, extra_query=query)
+
+    if json_output:
+        click.echo(json.dumps([r.model_dump(mode="json") for r in results], indent=2))
+    else:
+        click.echo(render_alerts(results, total_scanned=total_items, source_counts=source_counts))
+
+    if notify and cfg.notify_macos and results:
+        top = results[0]
+        tp_txt = (
+            f"TP +{top.trade_setup.tp_points:.2f} / SL -{top.trade_setup.sl_points:.2f} pts"
+            if top.trade_setup
+            else ""
+        )
+        send_macos_notification(
+            f"NewsTrader Alert: {top.candidate.ticker} Launching Tomorrow",
+            f"{top.candidate.product_name} — {tp_txt}",
+        )
+
+
+@main.command()
+@click.argument("ticker")
+@click.option("--event", "-e", default="", help="Short description of the product/platform launching.")
+@click.option("--json-output", is_flag=True, help="Output structured JSON.")
+def analyze(ticker: str, event: str, json_output: bool) -> None:
+    """Calculate optimal TP/SL points and gather buzz for a specific stock ticker."""
+    cfg = Settings()
+    res = run_analyze_ticker(ticker_or_company=ticker, event_description=event, settings=cfg)
+    if json_output:
+        click.echo(json.dumps(res.model_dump(mode="json"), indent=2))
+    else:
+        click.echo(render_alerts([res]))
+
+
+@main.command()
+@click.option("--time", "alert_time", default=None, help="Daily night-before run time in HH:MM (24h), e.g. 20:00.")
+@click.option("--run-now", is_flag=True, help="Run an immediate scan before waiting for the next scheduled time.")
+@click.option("--min-confidence", type=float, default=None, help="Minimum launch confidence (0-1).")
+def watch(alert_time: str | None, run_now: bool, min_confidence: float | None) -> None:
+    """Run continuously and alert every night at the configured time before launches."""
+    cfg = Settings()
+    if min_confidence is not None:
+        cfg.min_confidence = min_confidence
+    target_hhmm = alert_time or cfg.watch_time
+
+    try:
+        hour_str, min_str = target_hhmm.split(":")
+        target_hour, target_min = int(hour_str), int(min_str)
+    except ValueError as exc:
+        raise click.BadParameter("Time must be in HH:MM 24-hour format (e.g., 20:00)") from exc
+
+    click.echo(f"NewsTrader Night-Before Watch active. Scheduled daily alert time: {target_hour:02d}:{target_min:02d}")
+
+    def _execute_once() -> None:
+        results, total_items, source_counts = run_scan(settings=cfg)
+        click.echo(render_alerts(results, total_scanned=total_items, source_counts=source_counts))
+        if cfg.notify_macos and results:
+            tickers = ", ".join(r.candidate.ticker for r in results[:4])
+            send_macos_notification(
+                "NewsTrader Night-Before Launch Alert",
+                f"{len(results)} launch setups for tomorrow: {tickers}",
+            )
+
+    if run_now:
+        _execute_once()
+
+    while True:
+        now = datetime.now()
+        next_run = now.replace(hour=target_hour, minute=target_min, second=0, microsecond=0)
+        if next_run <= now:
+            next_run += timedelta(days=1)
+        wait_secs = (next_run - now).total_seconds()
+        click.echo(f"Sleeping until next night-before scan at {next_run.strftime('%Y-%m-%d %H:%M')}...")
+        time.sleep(max(1.0, wait_secs))
+        _execute_once()
+
+
+if __name__ == "__main__":
+    main()
