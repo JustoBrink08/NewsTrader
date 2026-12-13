@@ -95,6 +95,8 @@ def run_scan(
     with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
         results = [r for r in pool.map(_evaluate, candidates) if r is not None]
 
+    # Keep valid trade setups ahead of market-data fetch errors when truncating to max_results
+    results.sort(key=lambda r: r.trade_setup is None)
     return results[: cfg.max_results], len(raw_items), source_counts
 
 

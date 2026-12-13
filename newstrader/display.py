@@ -98,9 +98,9 @@ def render_alerts(
             lines.append("  STRATEGY EXECUTION STEPS:")
             if "High-beta caution:" in ts.execution_note:
                 lines.append(
-                    f"    1. High-Beta Guardrail : ATR(14) exceeds limit (${ts.atr_14_points:.2f}); skip leveraged scalp or cap at 1.0x."
+                    f"    [!] High-Beta Guardrail: ATR(14) exceeds limit (${ts.atr_14_points:.2f}); skip leveraged scalp or cap at 1.0x."
                 )
-            elif "9:35 AM Rule:" in ts.execution_note:
+            if "9:35 AM Rule:" in ts.execution_note:
                 min_g = cfg.min_gap_pct * 100.0
                 max_g = cfg.max_gap_pct * 100.0
                 lines.append(
@@ -120,7 +120,7 @@ def render_alerts(
                     f"    1. Entry at Open       : Enter LONG near 9:30 AM ET up to {ts.suggested_max_leverage:.1f}x leverage (using limit if gap > SL)."
                 )
                 lines.append(
-                    f"    2. Bracket Order       : Set TP +{ts.tp_pct:.2f}% (${ts.tp_price:.2f}) and SL -{ts.sl_pct:.2f}% (${ts.sl_price:.2f})."
+                    f"    2. Bracket Order       : Set TP +{ts.tp_pct:.2f}% (~+${ts.tp_points:.2f}) & SL -{ts.sl_pct:.2f}% (~-${ts.sl_points:.2f}) from 9:30 fill."
                 )
                 lines.append(
                     "    3. 2-Hour Time-Stop    : Exit remaining shares at 11:30 AM ET if neither TP nor SL triggers."

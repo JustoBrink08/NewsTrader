@@ -45,6 +45,8 @@ TEXT_MUTED = "#8b949e"
 GREEN = "#3fb950"
 CYAN = "#58a6ff"
 AMBER = "#d29922"
+PURPLE = "#bc8cff"
+RED = "#f85149"
 SLATE = "#6e7681"
 GRID_COLOR = "#21262d"
 
@@ -69,16 +71,16 @@ def _setup_style() -> None:
     )
 
 
-def _draw_kpi_card(
+def _draw_panel_box(
     fig: plt.Figure,
     x: float,
     y: float,
     w: float,
     h: float,
-    label: str,
-    value: str,
-    sub: str,
     accent: str,
+    facecolor: str = BG_CARD,
+    edgecolor: str = BORDER,
+    linestyle: str = "-",
 ) -> None:
     rect = patches.FancyBboxPatch(
         (x, y),
@@ -86,9 +88,10 @@ def _draw_kpi_card(
         h,
         boxstyle="round,pad=0.008,rounding_size=0.015",
         transform=fig.transFigure,
-        facecolor=BG_CARD,
-        edgecolor=BORDER,
+        facecolor=facecolor,
+        edgecolor=edgecolor,
         linewidth=1.3,
+        linestyle=linestyle,
     )
     fig.add_artist(rect)
 
@@ -102,6 +105,33 @@ def _draw_kpi_card(
         edgecolor="none",
     )
     fig.add_artist(bar)
+
+
+def _draw_flow_arrow(fig: plt.Figure, x0: float, x1: float, y: float, color: str = CYAN) -> None:
+    arrow = patches.FancyArrowPatch(
+        (x0, y),
+        (x1, y),
+        transform=fig.transFigure,
+        arrowstyle="-|>,head_length=6,head_width=4",
+        color=color,
+        linewidth=2.0,
+        alpha=0.85,
+    )
+    fig.add_artist(arrow)
+
+
+def _draw_kpi_card(
+    fig: plt.Figure,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    label: str,
+    value: str,
+    sub: str,
+    accent: str,
+) -> None:
+    _draw_panel_box(fig, x, y, w, h, accent=accent)
 
     fig.text(x + 0.018, y + h - 0.036, label, fontsize=10.5, fontweight="bold", color=TEXT_MUTED)
     fig.text(x + 0.018, y + h - 0.095, value, fontsize=27, fontweight="bold", color=accent)
@@ -416,6 +446,303 @@ def render_25y_timeline(data: dict, out_path: Path) -> None:
     plt.close(fig)
 
 
+def render_how_it_works(out_path: Path) -> None:
+    """Render an end-to-end visual architecture explainer for NewsTrader v3."""
+    _setup_style()
+    fig = plt.figure(figsize=(14.5, 7.6), dpi=220)
+
+    fig.text(
+        0.04,
+        0.935,
+        "NewsTrader v3  |  End-to-End Architecture",
+        fontsize=20,
+        fontweight="bold",
+        color=TEXT_PRIMARY,
+    )
+    fig.text(
+        0.04,
+        0.895,
+        "Free public catalyst discovery  →  Volatility-calibrated TP/SL optimizer  →  Decoupled user sentiment score",
+        fontsize=10.8,
+        color=TEXT_MUTED,
+    )
+
+    stages = [
+        (
+            CYAN,
+            "1. NIGHT-BEFORE SCAN",
+            "Multi-Platform Collector",
+            [
+                "13 tech & PR RSS feeds + SEC 8-K",
+                "10 subreddits + Hacker News API",
+                "Bluesky, X & DuckDuckGo search",
+                "Google News tomorrow queries",
+                "Friday / Sat → Monday shift",
+            ],
+        ),
+        (
+            AMBER,
+            "2. RESOLVE & FILTER",
+            "Entity & Universe Gate",
+            [
+                "503 S&P 500 tickers by default",
+                "Disambiguated product aliases",
+                "Cashtag & Yahoo symbol lookup",
+                "Filters ATR ≥ 4.0% pre-truncation",
+                "Errors never eat max_results",
+            ],
+        ),
+        (
+            GREEN,
+            "3. QUANT TP / SL GRID",
+            "Tight-TP Scalp Optimizer",
+            [
+                "5y daily + 2y 1h prior (0.02×)",
+                "60d 5m opening 2-hour window",
+                "Gap filter: [-1.0%, +1.5%]",
+                "9:35 AM green-bar confirmation",
+                "Re-eval EV after catalyst boost",
+            ],
+        ),
+        (
+            PURPLE,
+            "4. CHECKLIST & WATCH",
+            "Terminal & Daemon",
+            [
+                "Active (≥52% WP): up to 12.0× lev",
+                "Caution (<8d / low EV): 1.0×–2.5×",
+                "Fill-relative TP / SL brackets",
+                "11:30 AM ET hard time-stop",
+                "DST-safe watch + macOS alerts",
+            ],
+        ),
+    ]
+
+    w = 0.205
+    h = 0.505
+    y0 = 0.325
+    gap = 0.033
+    x_start = 0.04
+
+    for idx, (accent, title, subtitle, bullets) in enumerate(stages):
+        x = x_start + idx * (w + gap)
+        _draw_panel_box(fig, x, y0, w, h, accent=accent)
+        fig.text(x + 0.013, y0 + h - 0.050, title, fontsize=10.8, fontweight="bold", color=accent)
+        fig.text(x + 0.013, y0 + h - 0.082, subtitle, fontsize=9.2, color=TEXT_MUTED)
+        for b_idx, line in enumerate(bullets):
+            by = y0 + h - 0.145 - b_idx * 0.068
+            fig.text(x + 0.013, by, "•", fontsize=11, fontweight="bold", color=accent)
+            fig.text(x + 0.025, by, line, fontsize=9.1, color=TEXT_PRIMARY)
+        if idx < len(stages) - 1:
+            _draw_flow_arrow(fig, x + w + 0.011, x + w + gap - 0.008, y0 + h * 0.50, color=accent)
+
+    bx, by, bw, bh = 0.04, 0.085, 0.92, 0.185
+    _draw_panel_box(fig, bx, by, bw, bh, accent=PURPLE, facecolor=BG_CARD_ALT, edgecolor=PURPLE, linestyle="--")
+    fig.text(
+        bx + 0.016,
+        by + bh - 0.045,
+        "DECOUPLED USER-ONLY DETERMINER: PRODUCT FAVORABILITY % (0%–100%)",
+        fontsize=11,
+        fontweight="bold",
+        color=PURPLE,
+    )
+    badge = patches.FancyBboxPatch(
+        (0.735, by + bh - 0.058),
+        0.205,
+        0.036,
+        boxstyle="round,pad=0.004,rounding_size=0.008",
+        transform=fig.transFigure,
+        facecolor="#2b1f3a",
+        edgecolor=PURPLE,
+        linewidth=1.0,
+    )
+    fig.add_artist(badge)
+    fig.text(0.837, by + bh - 0.040, "NEVER FED INTO ALGO", fontsize=8.8, fontweight="bold", color=TEXT_PRIMARY, ha="center", va="center")
+
+    fig.text(
+        bx + 0.016,
+        by + 0.078,
+        "Public View (50% weight): Product-specific reviews & comments from Reddit, Hacker News, Bluesky, and web search (negation-aware).",
+        fontsize=9.5,
+        color=TEXT_PRIMARY,
+    )
+    fig.text(
+        bx + 0.016,
+        by + 0.034,
+        "Wall Street View (50% weight): Yahoo Finance analyst ratings & price-target upside + analyst press + optional Gemini 4 Hydrogen summary.",
+        fontsize=9.5,
+        color=TEXT_PRIMARY,
+    )
+
+    fig.text(
+        0.04,
+        0.028,
+        "No API keys required out of the box  •  Optional GEMINI_API_KEY enables Gemini 4 Hydrogen launch & favorability summaries.",
+        fontsize=9,
+        color=TEXT_MUTED,
+    )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=220, facecolor=BG_CANVAS)
+    plt.close(fig)
+
+
+def render_trading_playbook(out_path: Path) -> None:
+    """Render the visual 9:29 AM - 11:30 AM ET intraday execution playbook."""
+    _setup_style()
+    fig = plt.figure(figsize=(14.5, 8.2), dpi=220)
+
+    fig.text(
+        0.04,
+        0.940,
+        "NewsTrader v3  |  Next-Morning Execution Playbook (ET)",
+        fontsize=20,
+        fontweight="bold",
+        color=TEXT_PRIMARY,
+    )
+    fig.text(
+        0.04,
+        0.903,
+        "Skip exhaustion gaps & red opens, enter only confirmed opening pops, and cut risk by 11:30 AM ET",
+        fontsize=10.8,
+        color=TEXT_MUTED,
+    )
+
+    steps = [
+        (
+            CYAN,
+            "STEP 1 • 9:29 AM ET",
+            "Pre-Open Gap Check",
+            "[-1.0%, +1.5%]",
+            "PASS: Modest overnight gap\nwithin [-1.0%, +1.5%]",
+            "SKIP: >+1.5% exhaustion pop\n(>+3% drops to 36.2% WP)",
+        ),
+        (
+            GREEN,
+            "STEP 2 • 9:30–9:35 AM",
+            "First 5m Candle Rule",
+            "GREEN BAR",
+            "ENTER: 9:35 close ≥ 9:30 open\nConfirms buyer momentum",
+            "SKIP: Red first 5m candle\n(historically only 21.4% WP)",
+        ),
+        (
+            AMBER,
+            "STEP 3 • 9:35 AM FILL",
+            "Fill-Relative Bracket",
+            "+TP% / -SL%",
+            "BRACKET: Anchor +TP% & -SL%\nto actual 9:35 entry price",
+            "COST: Deducts 0.04% slippage\nRe-checked after TP boost",
+        ),
+        (
+            PURPLE,
+            "STEP 4 • 11:30 AM ET",
+            "2-Hour Hard Time-Stop",
+            "11:30 EXIT",
+            "EXIT: Close remaining shares\nat 11:30 AM if neither hit",
+            "GOAL: Capture opening pop\nand avoid afternoon drift",
+        ),
+    ]
+
+    w = 0.205
+    h = 0.435
+    y0 = 0.415
+    gap = 0.033
+    x_start = 0.04
+
+    for idx, (accent, time_lbl, title, hero, pass_txt, guard_txt) in enumerate(steps):
+        x = x_start + idx * (w + gap)
+        _draw_panel_box(fig, x, y0, w, h, accent=accent)
+        fig.text(x + 0.013, y0 + h - 0.042, time_lbl, fontsize=9.6, fontweight="bold", color=accent)
+        fig.text(x + 0.013, y0 + h - 0.075, title, fontsize=11.0, fontweight="bold", color=TEXT_PRIMARY)
+        fig.text(x + 0.013, y0 + h - 0.145, hero, fontsize=17.5, fontweight="bold", color=accent)
+
+        pass_box = patches.FancyBboxPatch(
+            (x + 0.013, y0 + 0.138),
+            w - 0.026,
+            0.095,
+            boxstyle="round,pad=0.005,rounding_size=0.008",
+            transform=fig.transFigure,
+            facecolor="#13251b",
+            edgecolor=GREEN,
+            linewidth=0.9,
+        )
+        fig.add_artist(pass_box)
+        fig.text(x + 0.020, y0 + 0.185, pass_txt, fontsize=8.7, color=TEXT_PRIMARY, va="center")
+
+        guard_bg = "#2b1619" if idx < 2 else BG_CARD_ALT
+        guard_ec = RED if idx < 2 else BORDER
+        guard_box = patches.FancyBboxPatch(
+            (x + 0.013, y0 + 0.022),
+            w - 0.026,
+            0.095,
+            boxstyle="round,pad=0.005,rounding_size=0.008",
+            transform=fig.transFigure,
+            facecolor=guard_bg,
+            edgecolor=guard_ec,
+            linewidth=0.9,
+        )
+        fig.add_artist(guard_box)
+        fig.text(x + 0.020, y0 + 0.069, guard_txt, fontsize=8.7, color=TEXT_PRIMARY, va="center")
+
+        if idx < len(steps) - 1:
+            _draw_flow_arrow(fig, x + w + 0.011, x + w + gap - 0.008, y0 + h * 0.56, color=accent)
+
+    tiers = [
+        (
+            GREEN,
+            "ACTIVE SIGNAL  (up to 12.0× Lev)",
+            [
+                "Win Prob ≥ 52.0% AND EV > +0.02%",
+                "≥ 8 qualifying intraday sessions",
+                "ATR(14) < 4.0%  (60.0% OOS WP)",
+            ],
+        ),
+        (
+            CYAN,
+            "CAUTION SETUP  (1.0×–2.5× Cap)",
+            [
+                "Win Prob < 52.0% or EV ≤ +0.02%",
+                "Or < 8 sessions (ATR fallback = 1.0×)",
+                "Wait for strength above open",
+            ],
+        ),
+        (
+            RED,
+            "HIGH-BETA GUARDRAIL  (ATR ≥ 4.0%)",
+            [
+                "Filtered out on scan & watch by default",
+                "Capped at 1.0× on analyze <TICKER>",
+                "Still prints Steps 1–4 for 1.0× discipline",
+            ],
+        ),
+    ]
+
+    tw = 0.292
+    th = 0.270
+    ty = 0.085
+    tgap = 0.022
+    for idx, (accent, heading, lines) in enumerate(tiers):
+        tx = 0.04 + idx * (tw + tgap)
+        _draw_panel_box(fig, tx, ty, tw, th, accent=accent, facecolor=BG_CARD_ALT)
+        fig.text(tx + 0.015, ty + th - 0.045, heading, fontsize=10.5, fontweight="bold", color=accent)
+        for l_idx, txt in enumerate(lines):
+            ly = ty + th - 0.105 - l_idx * 0.056
+            fig.text(tx + 0.015, ly, "•", fontsize=11, fontweight="bold", color=accent)
+            fig.text(tx + 0.029, ly, txt, fontsize=9.1, color=TEXT_PRIMARY)
+
+    fig.text(
+        0.04,
+        0.025,
+        "Override defaults anytime via CLI (--all-tickers, --blind-open, --legacy-tp, --max-atr) or .env configuration.",
+        fontsize=9,
+        color=TEXT_MUTED,
+    )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=220, facecolor=BG_CANVAS)
+    plt.close(fig)
+
+
 def run_complete_benchmark() -> dict:
     """Fetch universe data once and compute v2, v1 baseline, S&P 500, and 25y benchmarks."""
     tickers = get_universe_tickers()
@@ -498,6 +825,8 @@ def main() -> None:
 
     render_winrate_dashboard(data, args.assets_dir / "winrate_dashboard.png")
     render_25y_timeline(data, args.assets_dir / "backtest_25y_timeline.png")
+    render_how_it_works(args.assets_dir / "how_newstrader_works.png")
+    render_trading_playbook(args.assets_dir / "trading_playbook.png")
     print(f"Generated graphics in {args.assets_dir}")
 
 

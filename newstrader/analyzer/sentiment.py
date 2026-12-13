@@ -232,18 +232,36 @@ def _gather_sentiment_evidence(
         if len(tok) >= 4 and tok not in {"launch", "update", "release", "upcoming", "product", "platform"}
     ]
 
-    public_items: list[RawItem] = list(existing_sources)
+    existing_keys = {
+        (it.url.split("?")[0].rstrip("/").lower() if it.url else it.title.strip().lower())
+        for it in existing_sources
+    }
+    pool_product_matches: list[RawItem] = []
+    pool_company_matches: list[RawItem] = []
     if raw_pool:
-        co_tok = short_co.lower()
+        co_pat = re.compile(rf"\b{re.escape(short_co.lower())}\b") if len(short_co) >= 3 else None
         for it in raw_pool:
             low = f"{it.title} {it.snippet}".lower()
-            if (prod_tokens and any(t in low for t in prod_tokens)) or (len(co_tok) >= 3 and co_tok in low):
-                public_items.append(it)
-    public_items = _dedupe_items(public_items)
+            if prod_tokens and any(t in low for t in prod_tokens):
+                pool_product_matches.append(it)
+            elif co_pat is not None and co_pat.search(low):
+                pool_company_matches.append(it)
 
+    extra_prod_pool = _dedupe_items(
+        [
+            it
+            for it in pool_product_matches
+            if (it.url.split("?")[0].rstrip("/").lower() if it.url else it.title.strip().lower())
+            not in existing_keys
+        ]
+    )
+    need_extra_public = len(extra_prod_pool) < 3
+
+    public_items: list[RawItem] = _dedupe_items(
+        list(existing_sources) + pool_product_matches + pool_company_matches
+    )
     ws_items: list[RawItem] = []
     analyst_snap = _AnalystSnapshot("", None, 0, None)
-    need_extra_public = len(public_items) < 3
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_analyst = pool.submit(fetch_wallstreet_consensus, ticker, timeout)
