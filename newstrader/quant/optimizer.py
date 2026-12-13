@@ -12,6 +12,8 @@ from newstrader.quant.market_data import MarketSnapshot
 
 SLIPPAGE_ROUND_TRIP_PCT = 0.0004  # 4 bps conservative spread + slippage estimate
 OPEN_WINDOW_BARS = 24  # First 24 x 5m bars = first 2 hours after market open
+OPEN_WINDOW_HOURLY_BARS = 2  # First 2 x 1h bars = first 2 hours after market open
+HOURLY_PRIOR_WEIGHT = 0.05  # Multi-year 1h prior weight per session relative to 5m bars
 
 
 @dataclass
@@ -71,20 +73,31 @@ def _compute_daily_metrics(daily_df: pd.DataFrame) -> dict[str, float | set]:
     }
 
 
-def _build_day_sessions(intraday_df: pd.DataFrame, catalyst_dates: set) -> list[_DaySession]:
-    if intraday_df.empty:
+def _build_day_sessions(
+    intraday_df: pd.DataFrame,
+    catalyst_dates: set,
+    bars_limit: int = OPEN_WINDOW_BARS,
+    min_bars: int = 6,
+    weight_scale: float = 1.0,
+    before_date=None,
+) -> list[_DaySession]:
+    if intraday_df.empty or weight_scale <= 0.0:
         return []
 
     df = intraday_df.copy()
     ts_ny = pd.to_datetime(df["timestamp"]).dt.tz_convert("America/New_York")
     df["trade_date"] = ts_ny.dt.date
+    if before_date is not None:
+        df = df[df["trade_date"] < before_date]
+    if df.empty:
+        return []
     df = df.sort_values("timestamp")
 
     sessions: list[_DaySession] = []
     for trade_date, grp in df.groupby("trade_date", sort=True):
-        if len(grp) < 6:
+        if len(grp) < min_bars:
             continue
-        window = grp.iloc[:OPEN_WINDOW_BARS]
+        window = grp.iloc[:bars_limit]
         is_cat = trade_date in catalyst_dates
         sessions.append(
             _DaySession(
@@ -92,7 +105,7 @@ def _build_day_sessions(intraday_df: pd.DataFrame, catalyst_dates: set) -> list[
                 highs=window["high"].to_numpy(dtype=float),
                 lows=window["low"].to_numpy(dtype=float),
                 closes=window["close"].to_numpy(dtype=float),
-                weight=2.5 if is_cat else 1.0,
+                weight=(2.5 if is_cat else 1.0) * weight_scale,
                 is_catalyst=is_cat,
             )
         )
@@ -169,6 +182,8 @@ def _simulate_grid(
 def optimize_tp_sl(
     snapshot: MarketSnapshot,
     catalyst_confidence: float = 0.7,
+    tight_tp_mode: bool = True,
+    use_extended_resources: bool = True,
 ) -> TPSLRecommendation:
     """
     Calculate the optimal Take Profit and Stop Loss (in points and price)
@@ -184,22 +199,56 @@ def optimize_tp_sl(
     catalyst_dates = daily_stats["catalyst_dates"]
     assert isinstance(catalyst_dates, set)
 
-    sessions = _build_day_sessions(snapshot.intraday_df, catalyst_dates)
+    sessions_5m = _build_day_sessions(snapshot.intraday_df, catalyst_dates)
+    sessions_1h: list[_DaySession] = []
+    if use_extended_resources and not snapshot.hourly_df.empty:
+        first_5m_date = (
+            pd.to_datetime(snapshot.intraday_df["timestamp"]).dt.tz_convert("America/New_York").dt.date.min()
+            if not snapshot.intraday_df.empty
+            else None
+        )
+        sessions_1h = _build_day_sessions(
+            snapshot.hourly_df,
+            catalyst_dates,
+            bars_limit=OPEN_WINDOW_HOURLY_BARS,
+            min_bars=OPEN_WINDOW_HOURLY_BARS,
+            weight_scale=HOURLY_PRIOR_WEIGHT,
+            before_date=first_5m_date,
+        )
+    sessions = sessions_1h + sessions_5m
 
-    # Estimate first-15-minute noise floor so SL isn't placed inside normal spread/noise
-    if sessions:
+    # Estimate first-15-minute noise floor from 5m sessions so SL isn't placed inside normal spread/noise
+    noise_sessions = sessions_5m or sessions
+    if noise_sessions:
         early_dips = [
             max(0.0, (s.opens[0] - float(np.min(s.lows[: min(3, len(s.lows))]))) / s.opens[0])
-            for s in sessions
+            for s in noise_sessions
             if s.opens[0] > 0
         ]
         noise_floor = float(np.percentile(early_dips, 30)) if early_dips else max(0.0025, atr_pct * 0.2)
     else:
         noise_floor = max(0.0025, atr_pct * 0.2)
 
-    # Build volatility-scaled candidate grid focused on "a few points up" quick scalps
-    base_tp_grid = np.array([0.003, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
-    base_sl_grid = np.array([0.002, 0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
+    # Build volatility-scaled candidate grid; tight_tp_mode trades smaller TP pops with higher leverage
+    if tight_tp_mode:
+        base_tp_grid = np.array([0.0025, 0.0035, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.016, 0.020]) * 0.80
+        base_sl_grid = np.array([0.0025, 0.0035, 0.005, 0.007, 0.0095, 0.0125, 0.016, 0.020])
+        min_rr_ratio = 0.55
+        min_win_prob = 0.52
+        win_weight = 1.1
+        active_ev_floor = 0.0002
+        lev_budget = 0.15
+        lev_cap = 12.0
+    else:
+        base_tp_grid = np.array([0.003, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
+        base_sl_grid = np.array([0.002, 0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
+        min_rr_ratio = 0.75
+        min_win_prob = 0.46
+        win_weight = 0.6
+        active_ev_floor = 0.0
+        lev_budget = 0.12
+        lev_cap = 10.0
+
     vol_scale = float(np.clip(atr_pct / 0.022, 0.55, 1.8))
     tp_candidates = np.unique(np.round(base_tp_grid * vol_scale, 5))
     sl_candidates = np.unique(np.round(base_sl_grid * vol_scale, 5))
@@ -210,38 +259,35 @@ def optimize_tp_sl(
     if len(sessions) >= 8:
         for tp_pct in tp_candidates:
             for sl_pct in sl_candidates:
-                # Skip excessively wide or inverted-junk ratios for a quick scalp
-                if tp_pct / sl_pct < 0.75:
+                if tp_pct / sl_pct < min_rr_ratio:
                     continue
                 if sl_pct < noise_floor * 0.65:
                     continue
 
                 win_prob, ev, std, avg_mins = _simulate_grid(sessions, float(tp_pct), float(sl_pct))
 
-                # Leverage-aware score: rewards positive expectancy, high win-rate, and low variance (Kelly-Sharpe),
-                # with a mild preference for faster/tighter pops when confidence is high.
-                if ev <= 0 or win_prob < 0.46:
+                if ev <= 0 or win_prob < min_win_prob:
                     continue
 
                 sharpe_trade = ev / std
                 kelly_proxy = min(0.5, ev / max(std ** 2, 1e-6) * 0.05)
                 speed_bonus = 0.08 if (avg_mins is not None and avg_mins <= 45.0) else 0.0
-                # Reward clean R:R without letting TP get unrealistically far for a quick scalp
                 tight_scalp_bonus = 0.05 if tp_pct <= max(0.018, atr_pct * 0.75) else 0.0
 
-                score = sharpe_trade + kelly_proxy + (win_prob - 0.5) * 0.6 + speed_bonus + tight_scalp_bonus
+                score = sharpe_trade + kelly_proxy + (win_prob - 0.5) * win_weight + speed_bonus + tight_scalp_bonus
                 if score > best_score:
                     best_score = score
                     best_tuple = (float(tp_pct), float(sl_pct), win_prob, ev, avg_mins)
 
         # Fallback if no strictly positive-EV grid cell existed: choose highest-EV non-trivial pair
         if best_tuple is None:
+            fallback_rr = 0.50 if tight_tp_mode else 0.85
             for tp_pct in tp_candidates:
                 for sl_pct in sl_candidates:
-                    if tp_pct / sl_pct < 0.85 or sl_pct < noise_floor * 0.6:
+                    if tp_pct / sl_pct < fallback_rr or sl_pct < noise_floor * 0.6:
                         continue
                     win_prob, ev, std, avg_mins = _simulate_grid(sessions, float(tp_pct), float(sl_pct))
-                    score = (ev / std) + (win_prob - 0.5) * 0.5
+                    score = (ev / std) + (win_prob - 0.5) * (win_weight * 0.8)
                     if score > best_score:
                         best_score = score
                         best_tuple = (float(tp_pct), float(sl_pct), win_prob, ev, avg_mins)
@@ -266,16 +312,17 @@ def optimize_tp_sl(
     sl_price = round(max(0.01, ref_price - sl_points), 2)
 
     rr_ratio = round(tp_points / max(sl_points, 1e-6), 2)
-    # Conservative max leverage so a single SL hit risks ~12% of position margin,
-    # scaled down automatically if empirical EV <= 0 or win rate < 50%.
-    raw_lev = 0.12 / max(sl_pct, 0.003)
-    if ev <= 0 or win_prob < 0.50:
+    # Conservative max leverage scaled up on tight-TP high-win-rate Active Signals,
+    # scaled down automatically if empirical EV <= floor or win rate < 50%.
+    raw_lev = lev_budget / max(sl_pct, 0.003)
+    is_caution = ev <= active_ev_floor or win_prob < (0.52 if tight_tp_mode else 0.50)
+    if is_caution:
         suggested_max_lev = round(float(np.clip(raw_lev * 0.25, 1.0, 2.5)), 1)
     else:
-        suggested_max_lev = round(float(np.clip(raw_lev, 1.0, 10.0)), 1)
+        suggested_max_lev = round(float(np.clip(raw_lev, 1.0, lev_cap)), 1)
 
     notes: list[str] = []
-    if ev <= 0 or win_prob < 0.50:
+    if is_caution:
         notes.append(
             f"Caution: recent {len(sessions)}d open-scalp EV is {ev * 100:+.3f}% (win {win_prob * 100:.1f}%). "
             "Wait for confirmed opening strength above pre-market/open rather than blind market entry."

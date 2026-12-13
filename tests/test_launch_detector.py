@@ -84,6 +84,42 @@ class TestLaunchDetector(unittest.TestCase):
         self.assertEqual(set(cands[0].platforms), {"blog", "social"})
         self.assertGreater(cands[0].confidence, 0.70)
 
+    def test_sp500_only_filter_excludes_non_sp500_tickers(self) -> None:
+        now = datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc)
+        items = [
+            RawItem(
+                title="Nintendo Switch 2 console launches tomorrow worldwide",
+                snippet="Available tomorrow morning at retail.",
+                url="https://blog.example.com/nintendo",
+                source_name="The Verge",
+                platform="blog",
+                published_at=now - timedelta(hours=2),
+            ),
+            RawItem(
+                title="Apple launches new MacBook tomorrow",
+                snippet="Available tomorrow morning at retail.",
+                url="https://blog.example.com/apple",
+                source_name="The Verge",
+                platform="blog",
+                published_at=now - timedelta(hours=2),
+            ),
+        ]
+        cands_sp = detect_launch_candidates(
+            items,
+            settings=Settings(gemini_api_key=None, min_confidence=0.45, sp500_only=True),
+            now_local=now,
+            allow_remote_ticker_lookup=False,
+        )
+        self.assertEqual([c.ticker for c in cands_sp], ["AAPL"])
+
+        cands_all = detect_launch_candidates(
+            items,
+            settings=Settings(gemini_api_key=None, min_confidence=0.45, sp500_only=False),
+            now_local=now,
+            allow_remote_ticker_lookup=False,
+        )
+        self.assertEqual({c.ticker for c in cands_all}, {"AAPL", "NTDOY"})
+
 
 if __name__ == "__main__":
     unittest.main()

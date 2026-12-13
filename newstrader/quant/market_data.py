@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import threading
 import time
 import pandas as pd
@@ -40,6 +40,7 @@ class MarketSnapshot:
     reference_price: float
     daily_df: pd.DataFrame
     intraday_df: pd.DataFrame
+    hourly_df: pd.DataFrame = field(default_factory=pd.DataFrame)
     exchange: str = ""
     currency: str = "USD"
 
@@ -96,9 +97,19 @@ def _chart_to_dataframe(result: dict) -> pd.DataFrame:
     return df
 
 
-def fetch_market_snapshot(ticker: str, timeout: float = 12.0) -> MarketSnapshot | None:
-    """Fetch 1-year daily bars and 60-day 5-minute intraday bars for a stock ticker."""
-    daily_raw = _fetch_yahoo_chart(ticker, interval="1d", range_str="1y", timeout=timeout)
+def fetch_market_snapshot(
+    ticker: str,
+    timeout: float = 12.0,
+    extended_resources: bool = True,
+) -> MarketSnapshot | None:
+    """Fetch 5-year (or 1-year) daily bars, 60-day 5m bars, and optional 2-year 1h intraday bars."""
+    daily_raw = (
+        _fetch_yahoo_chart(ticker, interval="1d", range_str="5y", timeout=timeout)
+        if extended_resources
+        else None
+    )
+    if not daily_raw:
+        daily_raw = _fetch_yahoo_chart(ticker, interval="1d", range_str="1y", timeout=timeout)
     if not daily_raw:
         return None
 
@@ -119,11 +130,18 @@ def fetch_market_snapshot(ticker: str, timeout: float = 12.0) -> MarketSnapshot 
     intraday_raw = _fetch_yahoo_chart(ticker, interval="5m", range_str="60d", timeout=timeout)
     intraday_df = _chart_to_dataframe(intraday_raw) if intraday_raw else pd.DataFrame()
 
+    hourly_df = pd.DataFrame()
+    if extended_resources:
+        hourly_raw = _fetch_yahoo_chart(ticker, interval="1h", range_str="730d", timeout=timeout)
+        if hourly_raw:
+            hourly_df = _chart_to_dataframe(hourly_raw)
+
     return MarketSnapshot(
         ticker=ticker.upper(),
         reference_price=ref_price,
         daily_df=daily_df,
         intraday_df=intraday_df,
+        hourly_df=hourly_df,
         exchange=exchange,
         currency=currency,
     )

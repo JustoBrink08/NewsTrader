@@ -41,10 +41,19 @@ def run_scan(
         return results, len(raw_items), source_counts
 
     def _evaluate(cand: LaunchCandidate) -> AlertResult:
-        snap = fetch_market_snapshot(cand.ticker, timeout=cfg.request_timeout)
+        snap = fetch_market_snapshot(
+            cand.ticker,
+            timeout=cfg.request_timeout,
+            extended_resources=cfg.use_extended_resources,
+        )
         if snap is None:
             return AlertResult(candidate=cand, trade_setup=None, error="Could not fetch market OHLCV data")
-        rec = optimize_tp_sl(snap, catalyst_confidence=cand.confidence)
+        rec = optimize_tp_sl(
+            snap,
+            catalyst_confidence=cand.confidence,
+            tight_tp_mode=cfg.tight_tp_mode,
+            use_extended_resources=cfg.use_extended_resources,
+        )
         return AlertResult(candidate=cand, trade_setup=rec)
 
     with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
@@ -95,9 +104,18 @@ def run_analyze_ticker(
         sources=sources[:5],
     )
 
-    snap = fetch_market_snapshot(info.ticker, timeout=cfg.request_timeout)
+    snap = fetch_market_snapshot(
+        info.ticker,
+        timeout=cfg.request_timeout,
+        extended_resources=cfg.use_extended_resources,
+    )
     if snap is None:
         return AlertResult(candidate=cand, trade_setup=None, error=f"No market data found for {info.ticker}")
 
-    rec = optimize_tp_sl(snap, catalyst_confidence=cand.confidence)
+    rec = optimize_tp_sl(
+        snap,
+        catalyst_confidence=cand.confidence,
+        tight_tp_mode=cfg.tight_tp_mode,
+        use_extended_resources=cfg.use_extended_resources,
+    )
     return AlertResult(candidate=cand, trade_setup=rec)

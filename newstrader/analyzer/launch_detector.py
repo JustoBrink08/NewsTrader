@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from newstrader.analyzer.explainer import synthesize_explanation
-from newstrader.analyzer.ticker_mapper import TickerInfo, resolve_ticker_from_text
+from newstrader.analyzer.ticker_mapper import TickerInfo, is_sp500_ticker, resolve_ticker_from_text
 from newstrader.config import Settings
 from newstrader.models import LaunchCandidate, RawItem
 
@@ -199,6 +199,8 @@ def detect_launch_candidates(
             allow_remote_lookup=allow_remote_ticker_lookup,
         )
         if not ticker_info:
+            continue
+        if cfg.sp500_only and not is_sp500_ticker(ticker_info.ticker):
             continue
 
         grouped[ticker_info.ticker].append((item, conf, window, cat, ticker_info))

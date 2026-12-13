@@ -82,5 +82,14 @@ class Settings:
     notify_macos: bool = field(
         default_factory=lambda: os.getenv("NEWSTRADER_NOTIFY_MACOS", "true").lower() == "true"
     )
+    sp500_only: bool = field(
+        default_factory=lambda: os.getenv("NEWSTRADER_SP500_ONLY", "true").lower() == "true"
+    )
+    use_extended_resources: bool = field(
+        default_factory=lambda: os.getenv("NEWSTRADER_EXTENDED_RESOURCES", "true").lower() == "true"
+    )
+    tight_tp_mode: bool = field(
+        default_factory=lambda: os.getenv("NEWSTRADER_TIGHT_TP_MODE", "true").lower() == "true"
+    )
     request_timeout: float = 12.0
     max_workers: int = 10

@@ -158,6 +158,23 @@ _EXCHANGE_TAG_RE = re.compile(
 )
 _NOISE_CASHTAGS = {"USD", "EUR", "GBP", "CAD", "AUD", "BTC", "ETH", "SOL", "DOGE", "CEO", "IPO", "AI", "US"}
 
+# Verified S&P 500 constituents within KNOWN_ENTITIES (plus major S&P 500 tech/consumer names)
+SP500_KNOWN_TICKERS: frozenset[str] = frozenset(
+    {
+        "AAPL", "ABNB", "ADBE", "AMD", "AMGN", "AMZN", "APP", "AVGO", "BA", "COIN",
+        "COST", "CRM", "CRWD", "DASH", "DDOG", "DELL", "DIS", "F", "GILD", "GM",
+        "GOOGL", "GRMN", "HOOD", "HPQ", "IBM", "INTC", "LLY", "LULU", "MCD", "META",
+        "MRNA", "MSFT", "MU", "NFLX", "NKE", "NOW", "NVDA", "ORCL", "PFE", "PLTR",
+        "PYPL", "QCOM", "RDDT", "SBUX", "SMCI", "TGT", "TSLA", "TTWO", "UBER", "VRTX",
+        "WMT", "XYZ",
+    }
+)
+
+
+def is_sp500_ticker(ticker: str) -> bool:
+    """Return True if ticker is a known S&P 500 constituent."""
+    return ticker.strip().upper() in SP500_KNOWN_TICKERS
+
 
 @lru_cache(maxsize=256)
 def lookup_ticker_yahoo(query: str) -> TickerInfo | None:
