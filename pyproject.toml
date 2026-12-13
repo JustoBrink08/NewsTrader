@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "newstrader"
 version = "0.1.0"
-description = "Night-before product launch scanner and quantitative TP/SL optimizer for leveraged scalp trades."
+description = "Night-before launch catalyst scanner and quantitative TP/SL optimizer for leveraged scalp trades."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -16,8 +16,10 @@ dependencies = [
     "python-dateutil>=2.8",
     "python-dotenv>=1.0",
     "requests>=2.31",
-    "google-genai>=1.0",
 ]
+
+[project.optional-dependencies]
+ai = ["google-genai>=1.0"]
 
 [project.scripts]
 newstrader = "newstrader.cli:main"
