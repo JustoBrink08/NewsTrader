@@ -90,8 +90,52 @@ def render_alerts(
                 f"Max Suggested Lev {ts.suggested_max_leverage:.1f}x ({ts.sample_days_analyzed}d intraday backtest)"
             )
             lines.append(f"    Execution Note   : {ts.execution_note}")
+
+            lines.append("")
+            lines.append("  STRATEGY EXECUTION STEPS:")
+            if "High-beta caution:" in ts.execution_note:
+                lines.append(
+                    f"    1. High-Beta Guardrail : ATR(14) exceeds limit (${ts.atr_14_points:.2f}); skip leveraged scalp or cap at 1.0x."
+                )
+            elif "9:35 AM Rule:" in ts.execution_note:
+                lines.append(
+                    f"    1. Pre-Open Gap Check  : At 9:29 AM ET, confirm overnight gap from ${ts.reference_price:.2f} is within [-1.0%, +1.5%]; skip big gaps."
+                )
+                lines.append(
+                    "    2. 9:35 AM Confirm     : Wait out 9:30-9:35 AM ET. Enter LONG at 9:35 only if the first 5m candle closes green (skip red opens)."
+                )
+                lines.append(
+                    f"    3. Bracket Order       : Enter up to {ts.suggested_max_leverage:.1f}x lev; set TP +{ts.tp_pct:.2f}% (+${ts.tp_points:.2f} / ~${ts.tp_price:.2f}) & SL -{ts.sl_pct:.2f}% (-${ts.sl_points:.2f} / ~${ts.sl_price:.2f})."
+                )
+                lines.append(
+                    "    4. 2-Hour Time-Stop    : Exit any remaining shares at 11:30 AM ET if neither TP nor SL has hit."
+                )
+            else:
+                lines.append(
+                    f"    1. Entry at Open       : Enter LONG near 9:30 AM ET up to {ts.suggested_max_leverage:.1f}x leverage (using limit if gap > SL)."
+                )
+                lines.append(
+                    f"    2. Bracket Order       : Set TP +{ts.tp_pct:.2f}% (${ts.tp_price:.2f}) and SL -{ts.sl_pct:.2f}% (${ts.sl_price:.2f})."
+                )
+                lines.append(
+                    "    3. 2-Hour Time-Stop    : Exit remaining shares at 11:30 AM ET if neither TP nor SL triggers."
+                )
         else:
             lines.append(f"  TP / Stop Loss     : Unavailable ({res.error or 'market data missing'})")
+
+        fav = res.product_favorability
+        if fav is not None:
+            lines.append("")
+            lines.append("  PRODUCT FAVORABILITY (User Determiner — Not Used in Algo):")
+            lines.append(
+                f"    Overall Score    : {fav.favorability_pct:.1f}%  "
+                f"(Public: {fav.public_favorability_pct:.1f}% | Wall St: {fav.wallstreet_favorability_pct:.1f}% | {fav.sample_size} signals)"
+            )
+            if fav.analyst_consensus:
+                lines.append(f"    Wall St Ratings  : {fav.analyst_consensus}")
+            lines.append(f"    Public View      : {fav.public_summary}")
+            lines.append(f"    Wall St View     : {fav.wallstreet_summary}")
+            lines.append(f"    Why This Score   : {fav.explanation}")
 
         if c.sources:
             lines.append("  Sources:")

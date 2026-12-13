@@ -7,6 +7,7 @@ from datetime import datetime
 
 from newstrader.analyzer.explainer import synthesize_explanation
 from newstrader.analyzer.launch_detector import detect_launch_candidates
+from newstrader.analyzer.sentiment import analyze_product_favorability
 from newstrader.analyzer.ticker_mapper import TickerInfo, lookup_ticker_yahoo
 from newstrader.config import Settings
 from newstrader.models import AlertResult, LaunchCandidate
@@ -61,7 +62,16 @@ def run_scan(
         atr_pct = rec.atr_14_points / max(rec.reference_price, 1e-6)
         if cfg.max_atr_pct > 0.0 and atr_pct >= cfg.max_atr_pct:
             return None
-        return AlertResult(candidate=cand, trade_setup=rec)
+        # Purely informational for the user; computed after optimization and never affects the algo
+        fav = analyze_product_favorability(
+            ticker=cand.ticker,
+            company_name=cand.company_name,
+            product_name=cand.product_name,
+            existing_sources=cand.sources,
+            gemini_api_key=cfg.gemini_api_key,
+            timeout=cfg.request_timeout,
+        )
+        return AlertResult(candidate=cand, trade_setup=rec, product_favorability=fav)
 
     with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
         results = [r for r in pool.map(_evaluate, candidates) if r is not None]
@@ -129,4 +139,12 @@ def run_analyze_ticker(
         min_gap_pct=cfg.min_gap_pct,
         max_gap_pct=cfg.max_gap_pct,
     )
-    return AlertResult(candidate=cand, trade_setup=rec)
+    fav = analyze_product_favorability(
+        ticker=info.ticker,
+        company_name=info.company_name,
+        product_name=product_name,
+        existing_sources=sources,
+        gemini_api_key=cfg.gemini_api_key,
+        timeout=cfg.request_timeout,
+    )
+    return AlertResult(candidate=cand, trade_setup=rec, product_favorability=fav)

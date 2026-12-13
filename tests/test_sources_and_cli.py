@@ -75,16 +75,32 @@ class TestSourcesAndCli(unittest.TestCase):
 
     def test_render_alerts_and_analyze_pipeline_mocked(self) -> None:
         snap = _make_synthetic_snapshot(ref_price=150.0)
+        from newstrader.models import ProductFavorability
+
+        mock_fav = ProductFavorability(
+            favorability_pct=72.0,
+            public_favorability_pct=70.0,
+            wallstreet_favorability_pct=74.0,
+            analyst_consensus="Buy — 15 Buy / 5 Hold / 1 Sell",
+            public_summary="Positive community buzz.",
+            wallstreet_summary="Buy consensus.",
+            explanation="72.0% favorability across public and Wall Street.",
+            sample_size=25,
+        )
         with (
             patch("newstrader.pipeline.lookup_ticker_yahoo", return_value=TickerInfo("AAPL", "Apple Inc.", "NASDAQ")),
             patch("newstrader.pipeline.search_company_news", return_value=[]),
             patch("newstrader.pipeline.fetch_market_snapshot", return_value=snap),
+            patch("newstrader.pipeline.analyze_product_favorability", return_value=mock_fav),
         ):
             res = run_analyze_ticker("AAPL", event_description="Vision OS update", settings=Settings())
         self.assertIsNotNone(res.trade_setup)
+        self.assertIsNotNone(res.product_favorability)
         rendered = render_alerts([res], total_scanned=5, source_counts={"test": 5})
         self.assertIn("AAPL", rendered)
         self.assertIn("OPTIMAL TP / STOP LOSS POINTS", rendered)
+        self.assertIn("STRATEGY EXECUTION STEPS", rendered)
+        self.assertIn("PRODUCT FAVORABILITY", rendered)
 
     def test_cli_help_flags_present(self) -> None:
         runner = CliRunner()

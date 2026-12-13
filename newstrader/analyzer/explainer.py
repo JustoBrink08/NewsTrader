@@ -58,11 +58,11 @@ def synthesize_explanation(
             f"is releasing around {launch_window}, and why it could trigger an initial market pop. "
             f"Stick strictly to facts in the sources below.\n\n{bullets}"
         )
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
+        interaction = client.interactions.create(
+            model="gemini-4-hydrogen",
+            input=prompt,
         )
-        text = (resp.text or "").strip()
+        text = (interaction.output_text or "").strip()
         if text:
             return text
     except Exception:

@@ -56,7 +56,10 @@ NewsTrader v3 applies empirically validated **practical entry rules** and splits
 3. **Quantitative TP / Stop Loss Optimizer**:
    - Pulls `5y` daily OHLCV, `60d` 5-minute bars, and `730d` 1-hour priors per stock.
    - Evaluates the 9:35 AM green-candle confirmed opening window within `[-1.0%, +1.5%]` overnight gaps, deducting `0.04%` round-trip slippage and re-evaluating win probability & EV after catalyst TP scaling.
-   - Outputs **TP points**, **SL points**, target prices, win probability, risk:reward, time-to-TP, and exact execution/leverage guardrails.
+   - Outputs **TP points**, **SL points**, target prices, win probability, risk:reward, time-to-TP, and a numbered **Strategy Execution Steps** checklist in the terminal.
+4. **Public & Wall Street Product Favorability (User-Only Determiner)**:
+   - Scores product favorability (`0%–100%`) by blending public reviews/comments (Reddit, Hacker News, Bluesky, web reviews) with Wall Street analyst ratings, price targets, and financial press.
+   - Displayed alongside plain-English explanations (optionally enhanced by `gemini-4-hydrogen` when `GEMINI_API_KEY` is set) strictly for user judgment—**never** fed into the trading algorithm.
 
 ## One-Time Setup
 

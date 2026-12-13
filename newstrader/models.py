@@ -64,9 +64,23 @@ class TPSLRecommendation(BaseModel):
     execution_note: str
 
 
+class ProductFavorability(BaseModel):
+    """User-facing public + Wall Street sentiment summary (decoupled from quant algorithm)."""
+
+    favorability_pct: float = Field(ge=0.0, le=100.0)
+    public_favorability_pct: float = Field(ge=0.0, le=100.0)
+    wallstreet_favorability_pct: float = Field(ge=0.0, le=100.0)
+    analyst_consensus: str = ""
+    public_summary: str
+    wallstreet_summary: str
+    explanation: str
+    sample_size: int = 0
+
+
 class AlertResult(BaseModel):
     """Complete output card combining the stock, product explanation, and TP/SL points."""
 
     candidate: LaunchCandidate
     trade_setup: TPSLRecommendation | None = None
+    product_favorability: ProductFavorability | None = None
     error: str | None = None
