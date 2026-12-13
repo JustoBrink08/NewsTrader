@@ -9,29 +9,27 @@ import pandas as pd
 import requests
 
 
-_YAHOO_LOCK = threading.Lock()
-_YAHOO_SESSION: requests.Session | None = None
+_THREAD_LOCAL = threading.local()
 
 
 def _get_yahoo_session() -> requests.Session:
-    """Return a cookie-seeded Yahoo Finance session to avoid 429 rate-limits."""
-    global _YAHOO_SESSION
-    with _YAHOO_LOCK:
-        if _YAHOO_SESSION is None:
-            sess = requests.Session()
-            sess.headers.update(
-                {
-                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-                    "Accept": "application/json,text/plain,*/*",
-                    "Accept-Language": "en-US,en;q=0.9",
-                }
-            )
-            try:
-                sess.get("https://fc.yahoo.com", timeout=6.0)
-            except Exception:
-                pass
-            _YAHOO_SESSION = sess
-        return _YAHOO_SESSION
+    """Return a thread-local cookie-seeded Yahoo Finance session to avoid 429 rate-limits."""
+    sess: requests.Session | None = getattr(_THREAD_LOCAL, "yahoo_session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(
+            {
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+                "Accept": "application/json,text/plain,*/*",
+                "Accept-Language": "en-US,en;q=0.9",
+            }
+        )
+        try:
+            sess.get("https://fc.yahoo.com", timeout=6.0)
+        except Exception:
+            pass
+        _THREAD_LOCAL.yahoo_session = sess
+    return sess
 
 
 @dataclass

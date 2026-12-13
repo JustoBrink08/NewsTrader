@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -16,6 +17,7 @@ from newstrader.models import PlatformCategory, RawItem
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
+_SOURCE_THREAD_LOCAL = threading.local()
 
 
 def create_session(user_agent: str = USER_AGENT) -> requests.Session:
@@ -29,6 +31,19 @@ def create_session(user_agent: str = USER_AGENT) -> requests.Session:
         }
     )
     return session
+
+
+def get_shared_session(user_agent: str = USER_AGENT) -> requests.Session:
+    """Return a thread-local reusable requests.Session keyed by User-Agent."""
+    cache: dict[str, requests.Session] | None = getattr(_SOURCE_THREAD_LOCAL, "sessions", None)
+    if cache is None:
+        cache = {}
+        _SOURCE_THREAD_LOCAL.sessions = cache
+    sess = cache.get(user_agent)
+    if sess is None:
+        sess = create_session(user_agent=user_agent)
+        cache[user_agent] = sess
+    return sess
 
 
 def strip_html(text: str | None) -> str:
@@ -95,7 +110,8 @@ def parse_feed_xml(
     root_name = _local_name(root.tag)
 
     if root_name == "rss" or root.find("channel") is not None:
-        channel = root.find("channel") or root
+        channel_el = root.find("channel")
+        channel = channel_el if channel_el is not None else root
         for node in channel.findall("item")[:limit]:
             title = strip_html(_child_text(node, "title"))
             link = _child_text(node, "link").strip()

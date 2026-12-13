@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from newstrader.config import NEWS_AND_BLOG_FEEDS, SEC_USER_AGENT
 from newstrader.models import PlatformCategory, RawItem
-from newstrader.sources.base import create_session, parse_feed_xml
+from newstrader.sources.base import get_shared_session, parse_feed_xml
 
 
 def fetch_rss_feed(
@@ -15,7 +15,7 @@ def fetch_rss_feed(
     limit: int = 25,
 ) -> list[RawItem]:
     """Fetch and parse a single news/blog/press-release RSS or Atom feed."""
-    session = create_session()
+    session = get_shared_session()
     try:
         resp = session.get(url, timeout=timeout)
         if resp.status_code != 200:
@@ -32,7 +32,7 @@ def fetch_rss_feed(
 
 def fetch_sec_8k_feed(timeout: float = 12.0, limit: int = 30) -> list[RawItem]:
     """Fetch latest SEC EDGAR Form 8-K filings (material corporate announcements)."""
-    session = create_session(user_agent=SEC_USER_AGENT)
+    session = get_shared_session(user_agent=SEC_USER_AGENT)
     url = (
         "https://www.sec.gov/cgi-bin/browse-edgar"
         f"?action=getcurrent&CIK=&type=8-K&company=&dateb=&owner=include&start=0&count={limit}&output=atom"

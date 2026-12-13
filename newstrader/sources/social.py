@@ -7,27 +7,32 @@ from urllib.parse import quote_plus
 
 from newstrader.config import REDDIT_SUBREDDITS
 from newstrader.models import RawItem
-from newstrader.sources.base import create_session, parse_datetime_safe
+from newstrader.sources.base import get_shared_session, parse_datetime_safe
 from newstrader.sources.web_search import search_duckduckgo
 
+_REDDIT_USER_AGENT = "NewsTraderBot/0.1 (by /u/newstrader_local)"
 
-def fetch_reddit_search(query: str, timeout: float = 12.0, limit: int = 20) -> list[RawItem]:
-    """Search Reddit's public JSON API for recent posts matching a launch query."""
-    session = create_session(user_agent="NewsTraderBot/0.1 (by /u/newstrader_local)")
-    url = f"https://www.reddit.com/search.json?q={quote_plus(query)}&sort=new&t=week&limit={limit}"
+
+def _fetch_reddit_listing(
+    url: str,
+    default_subreddit: str,
+    timeout: float = 12.0,
+    query_matched: str = "",
+) -> list[RawItem]:
+    """Fetch and parse a Reddit JSON listing endpoint into RawItem objects."""
+    session = get_shared_session(user_agent=_REDDIT_USER_AGENT)
     try:
         resp = session.get(url, timeout=timeout)
         if resp.status_code != 200:
             return []
-        data = resp.json()
-        children = data.get("data", {}).get("children", [])
+        children = resp.json().get("data", {}).get("children", [])
         items: list[RawItem] = []
         for child in children:
             post = child.get("data", {})
             title = (post.get("title") or "").strip()
             selftext = (post.get("selftext") or "").strip()
             permalink = post.get("permalink") or ""
-            sub = post.get("subreddit") or "reddit"
+            sub = post.get("subreddit") or default_subreddit
             created_utc = post.get("created_utc")
             pub_dt = (
                 datetime.fromtimestamp(float(created_utc), tz=timezone.utc)
@@ -45,57 +50,29 @@ def fetch_reddit_search(query: str, timeout: float = 12.0, limit: int = 20) -> l
                         platform="social",
                         published_at=pub_dt,
                         engagement=score,
-                        query_matched=query,
+                        query_matched=query_matched,
                     )
                 )
         return items
     except Exception:
         return []
+
+
+def fetch_reddit_search(query: str, timeout: float = 12.0, limit: int = 20) -> list[RawItem]:
+    """Search Reddit's public JSON API for recent posts matching a launch query."""
+    url = f"https://www.reddit.com/search.json?q={quote_plus(query)}&sort=new&t=week&limit={limit}"
+    return _fetch_reddit_listing(url, default_subreddit="reddit", timeout=timeout, query_matched=query)
 
 
 def fetch_subreddit_new(subreddit: str, timeout: float = 12.0, limit: int = 20) -> list[RawItem]:
     """Fetch recent hot/new posts from a subreddit."""
-    session = create_session(user_agent="NewsTraderBot/0.1 (by /u/newstrader_local)")
     url = f"https://www.reddit.com/r/{subreddit}/new.json?limit={limit}"
-    try:
-        resp = session.get(url, timeout=timeout)
-        if resp.status_code != 200:
-            return []
-        data = resp.json()
-        children = data.get("data", {}).get("children", [])
-        items: list[RawItem] = []
-        for child in children:
-            post = child.get("data", {})
-            title = (post.get("title") or "").strip()
-            selftext = (post.get("selftext") or "").strip()
-            permalink = post.get("permalink") or ""
-            created_utc = post.get("created_utc")
-            pub_dt = (
-                datetime.fromtimestamp(float(created_utc), tz=timezone.utc)
-                if created_utc
-                else None
-            )
-            score = int(post.get("score") or 0) + int(post.get("num_comments") or 0)
-            if title and permalink:
-                items.append(
-                    RawItem(
-                        title=title,
-                        snippet=selftext[:500],
-                        url=f"https://www.reddit.com{permalink}",
-                        source_name=f"Reddit r/{subreddit}",
-                        platform="social",
-                        published_at=pub_dt,
-                        engagement=score,
-                    )
-                )
-        return items
-    except Exception:
-        return []
+    return _fetch_reddit_listing(url, default_subreddit=subreddit, timeout=timeout)
 
 
 def fetch_bluesky_search(query: str, timeout: float = 12.0, limit: int = 20) -> list[RawItem]:
     """Search Bluesky public posts using the unauthenticated ATProto AppView API."""
-    session = create_session()
+    session = get_shared_session()
     url = (
         "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts"
         f"?q={quote_plus(query)}&sort=latest&limit={limit}"
@@ -140,7 +117,7 @@ def fetch_bluesky_search(query: str, timeout: float = 12.0, limit: int = 20) -> 
 
 def fetch_hacker_news(query: str, timeout: float = 12.0, limit: int = 20) -> list[RawItem]:
     """Search Hacker News via the public Algolia HN Search API."""
-    session = create_session()
+    session = get_shared_session()
     url = (
         "https://hn.algolia.com/api/v1/search_by_date"
         f"?query={quote_plus(query)}&tags=story&hitsPerPage={limit}"

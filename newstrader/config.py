@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+import os
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -93,3 +94,17 @@ class Settings:
     )
     request_timeout: float = 12.0
     max_workers: int = 10
+
+
+def get_tomorrow_and_next_trading(reference_dt: datetime | None = None) -> tuple[date, date]:
+    """Return (tomorrow_date, next_trading_date) handling Friday/Saturday weekend skips."""
+    now = reference_dt or datetime.now()
+    tomorrow = (now + timedelta(days=1)).date()
+    weekday = now.weekday()
+    if weekday == 4:  # Friday -> Monday
+        next_trading = (now + timedelta(days=3)).date()
+    elif weekday == 5:  # Saturday -> Monday
+        next_trading = (now + timedelta(days=2)).date()
+    else:
+        next_trading = tomorrow
+    return tomorrow, next_trading

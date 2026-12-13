@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 from newstrader.analyzer.explainer import synthesize_explanation
 from newstrader.analyzer.ticker_mapper import TickerInfo, is_sp500_ticker, resolve_ticker_from_text
-from newstrader.config import Settings
+from newstrader.config import Settings, get_tomorrow_and_next_trading
 from newstrader.models import LaunchCandidate, RawItem
 
 
@@ -37,15 +37,7 @@ _TOMORROW_RELATIVE_RE = re.compile(
 
 def _target_dates(now_local: datetime) -> tuple[date, date, list[str]]:
     """Return (tomorrow_date, next_trading_date, date_string_variants) for night-before matching."""
-    tomorrow = (now_local + timedelta(days=1)).date()
-    # If Friday evening or Saturday, next trading day is Monday
-    weekday = now_local.weekday()  # Mon=0 .. Sun=6
-    if weekday == 4:  # Friday -> Monday
-        next_trading = (now_local + timedelta(days=3)).date()
-    elif weekday == 5:  # Saturday -> Monday
-        next_trading = (now_local + timedelta(days=2)).date()
-    else:
-        next_trading = tomorrow
+    tomorrow, next_trading = get_tomorrow_and_next_trading(now_local)
 
     variants: list[str] = []
     for d in {tomorrow, next_trading}:

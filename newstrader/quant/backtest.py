@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import concurrent.futures
-from dataclasses import dataclass, field
 import time
 from typing import Any
 
@@ -19,10 +18,10 @@ from newstrader.quant.market_data import (
 )
 from newstrader.quant.optimizer import (
     SLIPPAGE_ROUND_TRIP_PCT,
-    _DaySession,
     _build_day_sessions,
     _compute_daily_metrics,
     _simulate_grid,
+    _to_ny_series,
     optimize_tp_sl,
 )
 
@@ -32,95 +31,11 @@ def get_universe_tickers() -> list[str]:
     return sorted({info.ticker for info in KNOWN_ENTITIES.values()})
 
 
-def _select_grid_params(
-    sessions: list[_DaySession],
-    atr_pct: float,
-) -> tuple[float, float, float, float, bool] | None:
-    """Select optimal (tp_pct, sl_pct, win_prob, ev, is_active) on training sessions."""
-    if len(sessions) < 8:
-        return None
-
-    early_dips = [
-        max(0.0, (s.opens[0] - float(np.min(s.lows[: min(3, len(s.lows))]))) / s.opens[0])
-        for s in sessions
-        if s.opens[0] > 0
-    ]
-    noise_floor = float(np.percentile(early_dips, 30)) if early_dips else max(0.0025, atr_pct * 0.2)
-
-    base_tp_grid = np.array([0.003, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
-    base_sl_grid = np.array([0.002, 0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
-    vol_scale = float(np.clip(atr_pct / 0.022, 0.55, 1.8))
-    tp_candidates = np.unique(np.round(base_tp_grid * vol_scale, 5))
-    sl_candidates = np.unique(np.round(base_sl_grid * vol_scale, 5))
-
-    best_score = -1e9
-    best: tuple[float, float, float, float] | None = None
-
-    for tp_pct in tp_candidates:
-        for sl_pct in sl_candidates:
-            if tp_pct / sl_pct < 0.75 or sl_pct < noise_floor * 0.65:
-                continue
-            win_prob, ev, std, avg_mins = _simulate_grid(sessions, float(tp_pct), float(sl_pct))
-            if ev <= 0 or win_prob < 0.46:
-                continue
-            sharpe_trade = ev / std
-            kelly_proxy = min(0.5, ev / max(std ** 2, 1e-6) * 0.05)
-            speed_bonus = 0.08 if (avg_mins is not None and avg_mins <= 45.0) else 0.0
-            tight_scalp_bonus = 0.05 if tp_pct <= max(0.018, atr_pct * 0.75) else 0.0
-            score = sharpe_trade + kelly_proxy + (win_prob - 0.5) * 0.6 + speed_bonus + tight_scalp_bonus
-            if score > best_score:
-                best_score = score
-                best = (float(tp_pct), float(sl_pct), win_prob, ev)
-
-    if best is None:
-        for tp_pct in tp_candidates:
-            for sl_pct in sl_candidates:
-                if tp_pct / sl_pct < 0.85 or sl_pct < noise_floor * 0.6:
-                    continue
-                win_prob, ev, std, _ = _simulate_grid(sessions, float(tp_pct), float(sl_pct))
-                score = (ev / std) + (win_prob - 0.5) * 0.5
-                if score > best_score:
-                    best_score = score
-                    best = (float(tp_pct), float(sl_pct), win_prob, ev)
-
-    if best is None:
-        return None
-
-    tp_pct, sl_pct, win_prob, ev = best
-    is_active = win_prob >= 0.50 and ev > 0.0
-    return tp_pct, sl_pct, win_prob, ev, is_active
-
-
-def _eval_intraday_session(
-    sess: _DaySession,
-    tp_pct: float,
-    sl_pct: float,
-) -> tuple[bool, bool, float]:
-    """Evaluate one intraday session; returns (hit_tp, positive_net_ret, net_ret)."""
-    entry = sess.opens[0]
-    tp_level = entry * (1.0 + tp_pct)
-    sl_level = entry * (1.0 - sl_pct)
-    realized: float | None = None
-    hit_tp = False
-    for idx in range(len(sess.highs)):
-        hit_sl_bar = sess.lows[idx] <= sl_level
-        hit_tp_bar = sess.highs[idx] >= tp_level
-        if hit_sl_bar:
-            realized = -sl_pct
-            break
-        if hit_tp_bar:
-            realized = tp_pct
-            hit_tp = True
-            break
-    if realized is None:
-        realized = (sess.closes[-1] - entry) / entry
-    net_ret = realized - SLIPPAGE_ROUND_TRIP_PCT
-    return hit_tp, net_ret > 0.0, net_ret
-
-
 def evaluate_current_intraday(
     snapshots: dict[str, MarketSnapshot],
     catalyst_confidence: float = 0.75,
+    tight_tp_mode: bool = True,
+    use_extended_resources: bool = True,
 ) -> dict[str, Any]:
     """Evaluate current 60d 5m optimizer metrics, OOS walk-forward, and tie-break calibration."""
     ticker_rows: list[dict[str, Any]] = []
@@ -133,9 +48,17 @@ def evaluate_current_intraday(
     both_total = 0
     both_tp_first = 0
 
+    active_wp_threshold = 52.0 if tight_tp_mode else 50.0
+    active_ev_threshold = 0.02 if tight_tp_mode else 0.0
+
     for ticker, snap in sorted(snapshots.items()):
-        rec = optimize_tp_sl(snap, catalyst_confidence=catalyst_confidence)
-        is_active = rec.win_probability >= 50.0 and rec.expected_return_pct > 0.0
+        rec = optimize_tp_sl(
+            snap,
+            catalyst_confidence=catalyst_confidence,
+            tight_tp_mode=tight_tp_mode,
+            use_extended_resources=use_extended_resources,
+        )
+        is_active = rec.win_probability >= active_wp_threshold and rec.expected_return_pct > active_ev_threshold
         ticker_rows.append(
             {
                 "ticker": ticker,
@@ -162,7 +85,7 @@ def evaluate_current_intraday(
             tp_p = rec.tp_pct / 100.0
             sl_p = rec.sl_pct / 100.0
             df5 = snap.intraday_df.copy()
-            df5["trade_date"] = pd.to_datetime(df5["timestamp"]).dt.tz_convert("America/New_York").dt.date
+            df5["trade_date"] = _to_ny_series(df5["timestamp"]).dt.date
             for _, grp in df5.groupby("trade_date", sort=True):
                 grp = grp.sort_values("timestamp")
                 if len(grp) < 6:
@@ -183,21 +106,50 @@ def evaluate_current_intraday(
                             both_tp_first += 1
                             break
 
-        # Walk-forward OOS on 60d 5m bars (train first ~67%, test remaining ~33%)
+        # Walk-forward OOS on 60d 5m bars using the live optimize_tp_sl pipeline
         if len(sessions) >= 25:
-            split = int(len(sessions) * 0.67)
-            train_sess, test_sess = sessions[:split], sessions[split:]
-            selected = _select_grid_params(train_sess, float(daily_stats["atr_pct"]))
-            if selected is not None:
-                tp_p, sl_p, _, _, train_active = selected
-                for sess in test_sess:
-                    if sess.opens[0] <= 0:
-                        continue
-                    outcome = _eval_intraday_session(sess, tp_p, sl_p)
-                    oos_groups["all"].append(outcome)
-                    oos_groups["active" if train_active else "caution"].append(outcome)
-                    if sess.is_catalyst:
-                        oos_groups["catalyst"].append(outcome)
+            df5_dates = _to_ny_series(snap.intraday_df["timestamp"]).dt.date
+            unique_dates = sorted(df5_dates.unique())
+            if len(unique_dates) >= 25:
+                cutoff_date = unique_dates[int(len(unique_dates) * 0.67)]
+                train_daily = snap.daily_df[_to_ny_series(snap.daily_df["timestamp"]).dt.date < cutoff_date]
+                train_intraday = snap.intraday_df[df5_dates < cutoff_date]
+                train_hourly = (
+                    snap.hourly_df[_to_ny_series(snap.hourly_df["timestamp"]).dt.date < cutoff_date]
+                    if not snap.hourly_df.empty
+                    else snap.hourly_df
+                )
+                if len(train_daily) >= 15:
+                    train_snap = MarketSnapshot(
+                        ticker=ticker,
+                        reference_price=snap.reference_price,
+                        daily_df=train_daily,
+                        intraday_df=train_intraday,
+                        hourly_df=train_hourly,
+                    )
+                    train_rec = optimize_tp_sl(
+                        train_snap,
+                        catalyst_confidence=catalyst_confidence,
+                        tight_tp_mode=tight_tp_mode,
+                        use_extended_resources=use_extended_resources,
+                    )
+                    train_active = (
+                        train_rec.win_probability >= active_wp_threshold
+                        and train_rec.expected_return_pct > active_ev_threshold
+                    )
+                    tp_p = train_rec.tp_pct / 100.0
+                    sl_p = train_rec.sl_pct / 100.0
+                    test_intraday = snap.intraday_df[df5_dates >= cutoff_date]
+                    test_sess = _build_day_sessions(test_intraday, catalyst_dates)
+                    for sess in test_sess:
+                        if sess.opens[0] <= 0:
+                            continue
+                        win_p, net_ret, _, _ = _simulate_grid([sess], tp_p, sl_p)
+                        outcome = (win_p > 0.5, net_ret > 0.0, net_ret)
+                        oos_groups["all"].append(outcome)
+                        oos_groups["active" if train_active else "caution"].append(outcome)
+                        if sess.is_catalyst:
+                            oos_groups["catalyst"].append(outcome)
 
     rec_df = pd.DataFrame(ticker_rows)
     active_df = rec_df[rec_df["is_active_signal"]]
@@ -258,7 +210,19 @@ def backtest_25y_daily_walk_forward(
     base_tp = np.array([0.004, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
     base_sl = np.array([0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
 
-    wf_records: list[tuple[int, str, bool, float, float, float, float, bool, bool, float, float]] = []
+    wf_cols: dict[str, list[np.ndarray]] = {
+        "year": [],
+        "ticker": [],
+        "active": [],
+        "win_cons": [],
+        "win_calib": [],
+        "ret_cons": [],
+        "ret_calib": [],
+        "is_gap": [],
+        "is_cat": [],
+        "atr_win_calib": [],
+        "atr_ret_calib": [],
+    }
     ticker_summaries: list[dict[str, Any]] = []
 
     for ticker, raw_df in sorted(daily_histories.items()):
@@ -266,7 +230,8 @@ def backtest_25y_daily_walk_forward(
             continue
 
         df = raw_df.sort_values("timestamp").reset_index(drop=True)
-        dates = pd.to_datetime(df["timestamp"]).dt.tz_convert("America/New_York").dt.date
+        ny_ts = _to_ny_series(df["timestamp"])
+        years_arr = ny_ts.dt.year.to_numpy(int)
         o = df["open"].to_numpy(float)
         h = df["high"].to_numpy(float)
         l = df["low"].to_numpy(float)
@@ -282,11 +247,11 @@ def backtest_25y_daily_walk_forward(
         is_gap = gap >= 0.006
         is_cat = is_gap | ((vsma20 > 0) & (v >= 1.50 * vsma20))
 
-        t_wins_cons: list[float] = []
-        t_wins_calib: list[float] = []
-        t_rets_calib: list[float] = []
-        t_active_wins_cons: list[float] = []
-        t_active_wins_calib: list[float] = []
+        t_wins_cons: list[np.ndarray] = []
+        t_wins_calib: list[np.ndarray] = []
+        t_rets_calib: list[np.ndarray] = []
+        t_active_wins_cons: list[np.ndarray] = []
+        t_active_wins_calib: list[np.ndarray] = []
 
         for block_start in range(warmup_days, len(df), rebalance_days):
             block_end = min(block_start + rebalance_days, len(df))
@@ -333,12 +298,18 @@ def backtest_25y_daily_walk_forward(
             else:
                 tp_p, sl_p = best_pair
 
-            # Evaluate out-of-sample block
+            # Evaluate out-of-sample block vectorized
             bo = o[block_start:block_end]
-            bh = h[block_start:block_end]
-            bl = l[block_start:block_end]
-            bc = c[block_start:block_end]
-            b_ap = atr14[block_start:block_end] / np.where(pc[block_start:block_end] > 0, pc[block_start:block_end], np.nan)
+            valid = bo > 0
+            if not np.any(valid):
+                continue
+            bo = bo[valid]
+            bh = h[block_start:block_end][valid]
+            bl = l[block_start:block_end][valid]
+            bc = c[block_start:block_end][valid]
+            b_pc = pc[block_start:block_end][valid]
+            b_atr = atr14[block_start:block_end][valid]
+            b_ap = b_atr / np.where(b_pc > 0, b_pc, np.nan)
 
             ht = bh >= bo * (1.0 + tp_p)
             hs = bl <= bo * (1.0 - sl_p)
@@ -356,7 +327,6 @@ def backtest_25y_daily_walk_forward(
                 - SLIPPAGE_ROUND_TRIP_PCT
             )
 
-            # Also track pure Daily-ATR rule for baseline comparison
             atr_tp = np.clip(np.nan_to_num(b_ap, nan=ap) * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03)
             atr_sl = np.clip(atr_tp * 0.65, 0.003, 0.02)
             a_ht = bh >= bo * (1.0 + atr_tp)
@@ -372,67 +342,49 @@ def backtest_25y_daily_walk_forward(
                 - SLIPPAGE_ROUND_TRIP_PCT
             )
 
-            for k in range(len(bo)):
-                if bo[k] <= 0:
-                    continue
-                yr = dates.iloc[block_start + k].year
-                wf_records.append(
-                    (
-                        yr,
-                        ticker,
-                        best_active,
-                        float(win_cons[k]),
-                        float(win_calib[k]),
-                        float(ret_cons[k]),
-                        float(ret_calib[k]),
-                        bool(is_gap[block_start + k]),
-                        bool(is_cat[block_start + k]),
-                        float(atr_win_calib[k]),
-                        float(atr_ret_calib[k]),
-                    )
-                )
-                t_wins_cons.append(float(win_cons[k]))
-                t_wins_calib.append(float(win_calib[k]))
-                t_rets_calib.append(float(ret_calib[k]))
-                if best_active:
-                    t_active_wins_cons.append(float(win_cons[k]))
-                    t_active_wins_calib.append(float(win_calib[k]))
+            n_blk = len(bo)
+            wf_cols["year"].append(years_arr[block_start:block_end][valid])
+            wf_cols["ticker"].append(np.full(n_blk, ticker, dtype=object))
+            wf_cols["active"].append(np.full(n_blk, best_active, dtype=bool))
+            wf_cols["win_cons"].append(win_cons)
+            wf_cols["win_calib"].append(win_calib)
+            wf_cols["ret_cons"].append(ret_cons)
+            wf_cols["ret_calib"].append(ret_calib)
+            wf_cols["is_gap"].append(is_gap[block_start:block_end][valid])
+            wf_cols["is_cat"].append(is_cat[block_start:block_end][valid])
+            wf_cols["atr_win_calib"].append(atr_win_calib)
+            wf_cols["atr_ret_calib"].append(atr_ret_calib)
+
+            t_wins_cons.append(win_cons)
+            t_wins_calib.append(win_calib)
+            t_rets_calib.append(ret_calib)
+            if best_active:
+                t_active_wins_cons.append(win_cons)
+                t_active_wins_calib.append(win_calib)
 
         if t_wins_cons:
+            all_wc = np.concatenate(t_wins_cons)
+            all_wcal = np.concatenate(t_wins_calib)
+            all_rcal = np.concatenate(t_rets_calib)
+            act_wc = np.concatenate(t_active_wins_cons) if t_active_wins_cons else np.empty(0)
+            act_wcal = np.concatenate(t_active_wins_calib) if t_active_wins_calib else np.empty(0)
             ticker_summaries.append(
                 {
                     "ticker": ticker,
-                    "start_year": int(dates.iloc[warmup_days].year),
-                    "end_year": int(dates.iloc[-1].year),
-                    "trade_days": len(t_wins_cons),
-                    "win_rate_cons": round(float(np.mean(t_wins_cons) * 100.0), 2),
-                    "win_rate_calib": round(float(np.mean(t_wins_calib) * 100.0), 2),
-                    "mean_net_ret_pct": round(float(np.mean(t_rets_calib) * 100.0), 4),
-                    "active_days": len(t_active_wins_cons),
-                    "active_win_rate_cons": round(float(np.mean(t_active_wins_cons) * 100.0), 2)
-                    if t_active_wins_cons
-                    else None,
-                    "active_win_rate_calib": round(float(np.mean(t_active_wins_calib) * 100.0), 2)
-                    if t_active_wins_calib
-                    else None,
+                    "start_year": int(years_arr[warmup_days]),
+                    "end_year": int(years_arr[-1]),
+                    "trade_days": int(len(all_wc)),
+                    "win_rate_cons": round(float(all_wc.mean() * 100.0), 2),
+                    "win_rate_calib": round(float(all_wcal.mean() * 100.0), 2),
+                    "mean_net_ret_pct": round(float(all_rcal.mean() * 100.0), 4),
+                    "active_days": int(len(act_wc)),
+                    "active_win_rate_cons": round(float(act_wc.mean() * 100.0), 2) if len(act_wc) else None,
+                    "active_win_rate_calib": round(float(act_wcal.mean() * 100.0), 2) if len(act_wcal) else None,
                 }
             )
 
     wf_df = pd.DataFrame(
-        wf_records,
-        columns=[
-            "year",
-            "ticker",
-            "active",
-            "win_cons",
-            "win_calib",
-            "ret_cons",
-            "ret_calib",
-            "is_gap",
-            "is_cat",
-            "atr_win_calib",
-            "atr_ret_calib",
-        ],
+        {col: np.concatenate(arrs) if arrs else np.empty(0) for col, arrs in wf_cols.items()}
     )
 
     def _agg(sub: pd.DataFrame) -> dict[str, Any]:

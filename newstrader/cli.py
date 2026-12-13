@@ -18,6 +18,24 @@ def main() -> None:
     """NewsTrader: Night-before launch catalyst scanner & leveraged TP/SL optimizer."""
 
 
+def _apply_common_settings(
+    cfg: Settings,
+    min_confidence: float | None,
+    sp500_only: bool | None,
+    tight_tp: bool | None,
+    max_results: int | None = None,
+) -> Settings:
+    if min_confidence is not None:
+        cfg.min_confidence = min_confidence
+    if max_results is not None:
+        cfg.max_results = max_results
+    if sp500_only is not None:
+        cfg.sp500_only = sp500_only
+    if tight_tp is not None:
+        cfg.tight_tp_mode = tight_tp
+    return cfg
+
+
 @main.command()
 @click.option("--query", "-q", default=None, help="Extra search query or sector to include.")
 @click.option("--min-confidence", type=float, default=None, help="Minimum launch confidence (0-1).")
@@ -36,15 +54,7 @@ def scan(
     notify: bool,
 ) -> None:
     """Scan social media, blogs, news, PR wires, and the web for tomorrow's launches."""
-    cfg = Settings()
-    if min_confidence is not None:
-        cfg.min_confidence = min_confidence
-    if max_results is not None:
-        cfg.max_results = max_results
-    if sp500_only is not None:
-        cfg.sp500_only = sp500_only
-    if tight_tp is not None:
-        cfg.tight_tp_mode = tight_tp
+    cfg = _apply_common_settings(Settings(), min_confidence, sp500_only, tight_tp, max_results)
 
     results, total_items, source_counts = run_scan(settings=cfg, extra_query=query)
 
@@ -84,11 +94,17 @@ def analyze(ticker: str, event: str, json_output: bool) -> None:
 @click.option("--time", "alert_time", default=None, help="Daily night-before run time in HH:MM (24h), e.g. 20:00.")
 @click.option("--run-now", is_flag=True, help="Run an immediate scan before waiting for the next scheduled time.")
 @click.option("--min-confidence", type=float, default=None, help="Minimum launch confidence (0-1).")
-def watch(alert_time: str | None, run_now: bool, min_confidence: float | None) -> None:
+@click.option("--sp500-only/--all-tickers", default=None, help="Restrict scan alerts to S&P 500 constituents.")
+@click.option("--tight-tp/--legacy-tp", default=None, help="Use tighter TP + higher leverage scalp grid.")
+def watch(
+    alert_time: str | None,
+    run_now: bool,
+    min_confidence: float | None,
+    sp500_only: bool | None,
+    tight_tp: bool | None,
+) -> None:
     """Run continuously and alert every night at the configured time before launches."""
-    cfg = Settings()
-    if min_confidence is not None:
-        cfg.min_confidence = min_confidence
+    cfg = _apply_common_settings(Settings(), min_confidence, sp500_only, tight_tp)
     target_hhmm = alert_time or cfg.watch_time
 
     try:
@@ -117,9 +133,13 @@ def watch(alert_time: str | None, run_now: bool, min_confidence: float | None) -
         next_run = now.replace(hour=target_hour, minute=target_min, second=0, microsecond=0)
         if next_run <= now:
             next_run += timedelta(days=1)
-        wait_secs = (next_run - now).total_seconds()
         click.echo(f"Sleeping until next night-before scan at {next_run.strftime('%Y-%m-%d %H:%M')}...")
-        time.sleep(max(1.0, wait_secs))
+        # Sleep in bounded chunks and re-check wall-clock time so DST shifts don't drift trigger time
+        while datetime.now() < next_run:
+            remaining = (next_run - datetime.now()).total_seconds()
+            if remaining <= 0:
+                break
+            time.sleep(min(60.0, remaining))
         _execute_once()
 
 

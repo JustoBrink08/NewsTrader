@@ -114,6 +114,35 @@ class TestOptimizer(unittest.TestCase):
         self.assertLessEqual(rec_tight.tp_pct, rec_legacy.tp_pct + 0.5)
         self.assertGreaterEqual(rec_tight.suggested_max_leverage, 1.0)
 
+    def test_naive_timestamps_and_hourly_bar_minutes(self) -> None:
+        snap = _make_synthetic_snapshot(ref_price=100.0)
+        # Strip timezones to verify naive timestamp handling
+        snap.daily_df["timestamp"] = pd.to_datetime(snap.daily_df["timestamp"]).dt.tz_localize(None)
+        snap.intraday_df = pd.DataFrame()
+
+        hourly_rows = []
+        base_h = datetime(2026, 9, 1, 14, 30)  # naive
+        for d in range(15):
+            day_dt = base_h + timedelta(days=d)
+            for bar in range(2):
+                o = 100.0
+                hourly_rows.append(
+                    {
+                        "timestamp": day_dt + timedelta(hours=bar),
+                        "open": o,
+                        "high": o * 1.012,
+                        "low": o * 0.997,
+                        "close": o * 1.008,
+                        "volume": 500_000.0,
+                    }
+                )
+        snap.hourly_df = pd.DataFrame(hourly_rows)
+
+        rec = optimize_tp_sl(snap, catalyst_confidence=0.8, tight_tp_mode=True, use_extended_resources=True)
+        self.assertIsNotNone(rec.avg_minutes_to_tp)
+        assert rec.avg_minutes_to_tp is not None
+        self.assertGreaterEqual(rec.avg_minutes_to_tp, 60.0)
+
 
 if __name__ == "__main__":
     unittest.main()
