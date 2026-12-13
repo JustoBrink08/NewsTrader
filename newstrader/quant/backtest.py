@@ -36,6 +36,10 @@ def evaluate_current_intraday(
     catalyst_confidence: float = 0.75,
     tight_tp_mode: bool = True,
     use_extended_resources: bool = True,
+    require_open_confirmation: bool = True,
+    max_atr_pct: float = 0.040,
+    min_gap_pct: float = -0.010,
+    max_gap_pct: float = 0.015,
 ) -> dict[str, Any]:
     """Evaluate current 60d 5m optimizer metrics, OOS walk-forward, and tie-break calibration."""
     ticker_rows: list[dict[str, Any]] = []
@@ -47,16 +51,29 @@ def evaluate_current_intraday(
     }
     both_total = 0
     both_tp_first = 0
+    skipped_high_beta = 0
 
     active_wp_threshold = 52.0 if tight_tp_mode else 50.0
     active_ev_threshold = 0.02 if tight_tp_mode else 0.0
+    gap_min = min_gap_pct if require_open_confirmation else None
+    gap_max = max_gap_pct if require_open_confirmation else None
 
     for ticker, snap in sorted(snapshots.items()):
+        daily_stats = _compute_daily_metrics(snap.daily_df)
+        atr_pct = float(daily_stats["atr_pct"])
+        if max_atr_pct > 0.0 and atr_pct >= max_atr_pct:
+            skipped_high_beta += 1
+            continue
+
         rec = optimize_tp_sl(
             snap,
             catalyst_confidence=catalyst_confidence,
             tight_tp_mode=tight_tp_mode,
             use_extended_resources=use_extended_resources,
+            require_open_confirmation=require_open_confirmation,
+            max_atr_pct=max_atr_pct,
+            min_gap_pct=min_gap_pct,
+            max_gap_pct=max_gap_pct,
         )
         is_active = rec.win_probability >= active_wp_threshold and rec.expected_return_pct > active_ev_threshold
         ticker_rows.append(
@@ -75,10 +92,10 @@ def evaluate_current_intraday(
             }
         )
 
-        daily_stats = _compute_daily_metrics(snap.daily_df)
         catalyst_dates = daily_stats["catalyst_dates"]
+        gap_by_date = daily_stats["gap_by_date"]
         assert isinstance(catalyst_dates, set)
-        sessions = _build_day_sessions(snap.intraday_df, catalyst_dates)
+        assert isinstance(gap_by_date, dict)
 
         # Measure empirical 5m tie-break order on days where full-day range covers both TP and SL
         if not snap.intraday_df.empty:
@@ -107,7 +124,7 @@ def evaluate_current_intraday(
                             break
 
         # Walk-forward OOS on 60d 5m bars using the live optimize_tp_sl pipeline
-        if len(sessions) >= 25:
+        if not snap.intraday_df.empty:
             df5_dates = _to_ny_series(snap.intraday_df["timestamp"]).dt.date
             unique_dates = sorted(df5_dates.unique())
             if len(unique_dates) >= 25:
@@ -132,6 +149,10 @@ def evaluate_current_intraday(
                         catalyst_confidence=catalyst_confidence,
                         tight_tp_mode=tight_tp_mode,
                         use_extended_resources=use_extended_resources,
+                        require_open_confirmation=require_open_confirmation,
+                        max_atr_pct=max_atr_pct,
+                        min_gap_pct=min_gap_pct,
+                        max_gap_pct=max_gap_pct,
                     )
                     train_active = (
                         train_rec.win_probability >= active_wp_threshold
@@ -140,7 +161,15 @@ def evaluate_current_intraday(
                     tp_p = train_rec.tp_pct / 100.0
                     sl_p = train_rec.sl_pct / 100.0
                     test_intraday = snap.intraday_df[df5_dates >= cutoff_date]
-                    test_sess = _build_day_sessions(test_intraday, catalyst_dates)
+                    test_sess = _build_day_sessions(
+                        test_intraday,
+                        catalyst_dates,
+                        min_bars=8 if require_open_confirmation else 6,
+                        gap_by_date=gap_by_date,
+                        min_gap_pct=gap_min,
+                        max_gap_pct=gap_max,
+                        require_green_first_bar=require_open_confirmation,
+                    )
                     for sess in test_sess:
                         if sess.opens[0] <= 0:
                             continue
@@ -169,6 +198,7 @@ def evaluate_current_intraday(
     tp_first_prob = (both_tp_first / both_total) if both_total > 0 else 0.5
     return {
         "tickers_evaluated": len(rec_df),
+        "skipped_high_beta": skipped_high_beta,
         "universe_mean_win_prob": round(float(rec_df["win_probability"].mean()), 2) if not rec_df.empty else 0.0,
         "universe_median_win_prob": round(float(rec_df["win_probability"].median()), 2) if not rec_df.empty else 0.0,
         "universe_mean_ev_pct": round(float(rec_df["expected_return_pct"].mean()), 3) if not rec_df.empty else 0.0,

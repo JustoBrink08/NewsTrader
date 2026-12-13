@@ -143,6 +143,35 @@ class TestOptimizer(unittest.TestCase):
         assert rec.avg_minutes_to_tp is not None
         self.assertGreaterEqual(rec.avg_minutes_to_tp, 60.0)
 
+    def test_high_beta_atr_limit_throttles_leverage_to_1x(self) -> None:
+        snap = _make_synthetic_snapshot(ref_price=100.0)
+        # Inflate daily high/low range to simulate > 5% ATR stock
+        snap.daily_df["high"] = snap.daily_df["open"] * 1.04
+        snap.daily_df["low"] = snap.daily_df["open"] * 0.96
+        rec = optimize_tp_sl(snap, catalyst_confidence=0.8, max_atr_pct=0.040)
+        self.assertEqual(rec.suggested_max_leverage, 1.0)
+        self.assertIn("High-beta caution", rec.execution_note)
+
+    def test_open_confirmation_skips_red_first_bars_and_huge_gaps(self) -> None:
+        snap = _make_synthetic_snapshot(ref_price=100.0)
+        # Force every 5m bar to close red -> 0 sessions pass 9:35 green-bar confirmation
+        snap.intraday_df["close"] = snap.intraday_df["open"] * 0.99
+        rec = optimize_tp_sl(snap, require_open_confirmation=True, use_extended_resources=False)
+        self.assertEqual(rec.sample_days_analyzed, 0)
+        self.assertIn("9:35 AM Rule", rec.execution_note)
+
+        # Even with green bars, an impossible gap ceiling skips all sessions
+        snap_green = _make_synthetic_snapshot(ref_price=100.0)
+        snap_green.intraday_df["close"] = snap_green.intraday_df["open"] * 1.01
+        rec_gap = optimize_tp_sl(
+            snap_green,
+            require_open_confirmation=True,
+            use_extended_resources=False,
+            min_gap_pct=0.50,
+            max_gap_pct=0.60,
+        )
+        self.assertEqual(rec_gap.sample_days_analyzed, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

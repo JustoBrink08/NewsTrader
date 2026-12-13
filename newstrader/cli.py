@@ -23,6 +23,8 @@ def _apply_common_settings(
     min_confidence: float | None,
     sp500_only: bool | None,
     tight_tp: bool | None,
+    confirm_935: bool | None = None,
+    max_atr: float | None = None,
     max_results: int | None = None,
 ) -> Settings:
     if min_confidence is not None:
@@ -33,6 +35,10 @@ def _apply_common_settings(
         cfg.sp500_only = sp500_only
     if tight_tp is not None:
         cfg.tight_tp_mode = tight_tp
+    if confirm_935 is not None:
+        cfg.require_open_confirmation = confirm_935
+    if max_atr is not None:
+        cfg.max_atr_pct = max_atr
     return cfg
 
 
@@ -42,6 +48,8 @@ def _apply_common_settings(
 @click.option("--max-results", type=int, default=None, help="Max alerts to display.")
 @click.option("--sp500-only/--all-tickers", default=None, help="Restrict scan alerts to S&P 500 constituents.")
 @click.option("--tight-tp/--legacy-tp", default=None, help="Use tighter TP + higher leverage scalp grid.")
+@click.option("--confirm-935/--blind-open", default=None, help="Require green 9:30-9:35 bar & gap filter before entry.")
+@click.option("--max-atr", type=float, default=None, help="Max 14-day ATR%% allowed for alerts (e.g. 0.04 for 4%%).")
 @click.option("--json-output", is_flag=True, help="Output structured JSON instead of formatted text.")
 @click.option("--notify/--no-notify", default=True, help="Send macOS notification if alerts are found.")
 def scan(
@@ -50,11 +58,13 @@ def scan(
     max_results: int | None,
     sp500_only: bool | None,
     tight_tp: bool | None,
+    confirm_935: bool | None,
+    max_atr: float | None,
     json_output: bool,
     notify: bool,
 ) -> None:
     """Scan social media, blogs, news, PR wires, and the web for tomorrow's launches."""
-    cfg = _apply_common_settings(Settings(), min_confidence, sp500_only, tight_tp, max_results)
+    cfg = _apply_common_settings(Settings(), min_confidence, sp500_only, tight_tp, confirm_935, max_atr, max_results)
 
     results, total_items, source_counts = run_scan(settings=cfg, extra_query=query)
 
@@ -79,10 +89,12 @@ def scan(
 @main.command()
 @click.argument("ticker")
 @click.option("--event", "-e", default="", help="Short description of the product/platform launching.")
+@click.option("--confirm-935/--blind-open", default=None, help="Require green 9:30-9:35 bar & gap filter before entry.")
+@click.option("--tight-tp/--legacy-tp", default=None, help="Use tighter TP + higher leverage scalp grid.")
 @click.option("--json-output", is_flag=True, help="Output structured JSON.")
-def analyze(ticker: str, event: str, json_output: bool) -> None:
+def analyze(ticker: str, event: str, confirm_935: bool | None, tight_tp: bool | None, json_output: bool) -> None:
     """Calculate optimal TP/SL points and gather buzz for a specific stock ticker."""
-    cfg = Settings()
+    cfg = _apply_common_settings(Settings(), None, None, tight_tp, confirm_935)
     res = run_analyze_ticker(ticker_or_company=ticker, event_description=event, settings=cfg)
     if json_output:
         click.echo(json.dumps(res.model_dump(mode="json"), indent=2))
@@ -96,15 +108,19 @@ def analyze(ticker: str, event: str, json_output: bool) -> None:
 @click.option("--min-confidence", type=float, default=None, help="Minimum launch confidence (0-1).")
 @click.option("--sp500-only/--all-tickers", default=None, help="Restrict scan alerts to S&P 500 constituents.")
 @click.option("--tight-tp/--legacy-tp", default=None, help="Use tighter TP + higher leverage scalp grid.")
+@click.option("--confirm-935/--blind-open", default=None, help="Require green 9:30-9:35 bar & gap filter before entry.")
+@click.option("--max-atr", type=float, default=None, help="Max 14-day ATR%% allowed for alerts (e.g. 0.04 for 4%%).")
 def watch(
     alert_time: str | None,
     run_now: bool,
     min_confidence: float | None,
     sp500_only: bool | None,
     tight_tp: bool | None,
+    confirm_935: bool | None,
+    max_atr: float | None,
 ) -> None:
     """Run continuously and alert every night at the configured time before launches."""
-    cfg = _apply_common_settings(Settings(), min_confidence, sp500_only, tight_tp)
+    cfg = _apply_common_settings(Settings(), min_confidence, sp500_only, tight_tp, confirm_935, max_atr)
     target_hhmm = alert_time or cfg.watch_time
 
     try:

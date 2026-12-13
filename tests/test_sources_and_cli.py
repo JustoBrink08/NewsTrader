@@ -92,9 +92,13 @@ class TestSourcesAndCli(unittest.TestCase):
         watch_help = runner.invoke(main, ["watch", "--help"])
         self.assertEqual(scan_help.exit_code, 0)
         self.assertEqual(watch_help.exit_code, 0)
-        for flag in ("--sp500-only", "--all-tickers", "--tight-tp", "--legacy-tp"):
+        for flag in ("--sp500-only", "--all-tickers", "--tight-tp", "--legacy-tp", "--confirm-935", "--blind-open", "--max-atr"):
             self.assertIn(flag, scan_help.output)
             self.assertIn(flag, watch_help.output)
+
+        analyze_help = runner.invoke(main, ["analyze", "--help"])
+        self.assertEqual(analyze_help.exit_code, 0)
+        self.assertIn("--confirm-935", analyze_help.output)
 
         # Verify render_alerts handles empty results cleanly
         empty_out = render_alerts([])

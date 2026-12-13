@@ -2,30 +2,32 @@
 
 Night-before product & platform launch scanner with a quantitative intraday Take Profit (TP) and Stop Loss (SL) optimizer for quick opening-pop scalp trades.
 
-![v2 Active Signal Win Rate](https://img.shields.io/badge/Current_Active_Win_Rate-55.6%25_(59.0%25_OOS)-3fb950?style=for-the-badge)
-![v2 Profitable Sessions](https://img.shields.io/badge/OOS_Profitable_Sessions-63.0%25_(+0.099%25_EV)-58a6ff?style=for-the-badge)
-![25-Year Active Gate](https://img.shields.io/badge/25y_Active_Signals-55.6%25_(2002--2026)-bc8cff?style=for-the-badge)
+![v3 Active Signal Win Rate](https://img.shields.io/badge/v3_Active_Signals-61.2%25_WP_(60.0%25_OOS)-3fb950?style=for-the-badge)
+![v3 Profitable Sessions](https://img.shields.io/badge/v3_OOS_Profitable-60.0%25_(+0.152%25_EV)-58a6ff?style=for-the-badge)
+![25-Year Active Gate](https://img.shields.io/badge/25y_Active_Signals-54.2%25_(2002--2026)-bc8cff?style=for-the-badge)
 ![Universe Tested](https://img.shields.io/badge/Backtested-294%2C178_Trade--Days-d29922?style=for-the-badge)
 
 ## Current Win Rate & 25-Year Track Record
 
-NewsTrader splits setups into **Active Signals** (stocks clearing both **≥ 52% win probability** and **> +0.02% expected return**, where full suggested leverage is enabled) and **Caution Setups** (throttled to `1.0x–2.5x` leverage).
+NewsTrader v3 applies empirically validated **practical entry rules** and splits qualifying stocks into **Active Signals** (**≥ 52% win probability** and **> +0.02% expected return**, with up to `12.0x` suggested leverage) and **Caution Setups** (throttled to `1.0x–2.5x` leverage).
 
 <p align="center">
-  <img src="assets/winrate_dashboard.png" alt="NewsTrader Current Algorithm Win Rate" width="100%">
+  <img src="assets/winrate_dashboard.png" alt="NewsTrader v3 Current Algorithm Win Rate" width="100%">
 </p>
 
-### How v2 Improved the Win Rate
+### Why v3 Beats Earlier Versions (Out-of-Sample Unseen Days)
 
-| Model Version | What It Uses | All Stocks (Unseen OOS Days) | Active Signals (Unseen OOS Days) | Active Signal Avg Return |
-| --- | --- | --- | --- | --- |
-| **v1 (Legacy)** | `1y` daily + `60d` 5m bars, wider TP (`RR ≥ 0.75`) | 33.7% Hit-TP *(41.8% green)* | 46.4% Hit-TP *(50.0% green)* | -0.024% / trade |
-| **v2 (Current)** | `5y` daily + `2y` 1h prior + `60d` 5m bars, tighter TP (`0.80×`, `RR ≥ 0.55`) | **56.5%** Hit-TP *(59.0% green)* | **59.0%** Hit-TP *(63.0% green)* | **+0.099%** / trade |
-| **v2 (S&P 500 Filter)** | v2 restricted to S&P 500 stocks (`52` mapped tickers) | **57.6%** Hit-TP *(60.1% green)* | **57.8%** Hit-TP *(62.2% green)* | **+0.078%** / trade |
+| Version | Rules Used | All Qualifying (OOS) | All Qualifying Avg EV | Active Signals (OOS) | Active Signals Avg EV |
+| --- | --- | --- | --- | --- | --- |
+| **v1 (Legacy)** | `1y` daily + `60d` 5m, blind 9:30 open, wide TP (`RR ≥ 0.75`) | 33.7% Hit-TP *(41.8% green)* | -0.088% | 46.4% Hit-TP *(50.0% green)* | -0.024% |
+| **v2 (Tight-TP + Prior)** | `5y` daily + `2y` 1h prior (`0.02×`), tight TP (`0.80×`, `RR ≥ 0.55`) | 55.3% Hit-TP *(57.5% green)* | -0.066% | 56.2% Hit-TP *(59.1% green)* | +0.028% |
+| **v3 (Current Default)** | **v2 + S&P 500 focus + ATR `< 4.0%` + Gap `[-1%, +1.5%]` + 9:35 AM green-bar confirmation** | **55.0%** Hit-TP *(**60.0%** green)* | **+0.033%** | **60.0%** Hit-TP *(**60.0%** green)* | **+0.152%** |
 
-- **More historical context (`5y` daily + `730d` 1h prior):** Blending 2 years of hourly opening windows (`0.05` weight) with 60 days of 5-minute bars prevents overfitting to noisy 40-day windows and turns out-of-sample expected return positive.
-- **Tighter Take Profit + Active leverage gating:** Scaling TP targets by `0.80×` (`RR ≥ 0.55`) captures quick opening pops more reliably while reserving up to `12.0x` suggested leverage exclusively for verified positive-EV signals.
-- **S&P 500 default on `scan` / `watch`:** Filters launch alerts against the full ~503-stock S&P 500 index (`SP500_KNOWN_TICKERS`), improving overall unseen-day hit rates while keeping `--all-tickers` one flag away.
+**The 4 Practical Rules Built Into v3:**
+1. **Wait for 9:35 AM confirmation (`require_open_confirmation=True`):** Skips blind 9:30 AM entries and enters at 9:35 AM *only* if the first 5-minute candle (`9:30–9:35`) closes green (red opens historically hit TP only `21.4%` of the time).
+2. **Skip exhaustion gap-ups & deep gap-downs (`[-1.0%, +1.5%]`):** Avoids `> +1.5%` overnight pops where pre-market buyers dump into the open (`> +3%` gaps drop to `36.2%` win rate).
+3. **Skip extreme-volatility high-beta stocks (`max_atr_pct=0.040`):** Filters out `ATR ≥ 4.0%` stocks on automated `scan` / `watch` alerts and throttles `analyze` leverage to `1.0x`.
+4. **Percentage-based tight TP + `2y` 1h prior (`0.02×`):** Scales TP/SL to each stock's volatility (`0.80×` TP grid, `RR ≥ 0.55`) instead of fixed dollar points, turning out-of-sample expected return positive across **all** qualifying segments (`+0.033%` overall, `+0.152%` on Active Signals).
 
 ### 25-Year Historical Backtest (2002–2026)
 
@@ -50,11 +52,11 @@ NewsTrader splits setups into **Active Signals** (stocks clearing both **≥ 52%
    - **Tech Blogs, PR & Filings**: TechCrunch, The Verge, Ars Technica, VentureBeat, 9to5Mac, 9to5Google, Engadget, Product Hunt, PR Newswire, GlobeNewswire, Yahoo Finance, MarketWatch, and SEC EDGAR Form 8-K filings.
    - **Social Media**: Reddit, Bluesky public search, Hacker News Algolia API, and X/Twitter via web search.
 2. **Night-Before Detector & Stock Mapper**:
-   - Rejects stale articles and rumors, verifies next-day / next-trading-day timing, disambiguates product/company names to public tickers, and filters `scan`/`watch` alerts to S&P 500 stocks by default (`--all-tickers` to include non-S&P stocks).
+   - Rejects stale articles and rumors, verifies next-day / next-trading-day timing, disambiguates product/company aliases to public tickers, and filters `scan`/`watch` alerts to the S&P 500 (`SP500_KNOWN_TICKERS`) by default (`--all-tickers` to include non-S&P stocks).
 3. **Quantitative TP / Stop Loss Optimizer**:
    - Pulls `5y` daily OHLCV, `60d` 5-minute bars, and `730d` 1-hour priors per stock.
-   - Simulates opening-window scalps with catalyst-day weighting, `0.04%` round-trip slippage, and post-boost TP re-evaluation so reported win probabilities and expected returns match the exact printed target price.
-   - Outputs **TP points**, **SL points**, target prices, win probability, risk:reward, time-to-TP, and leverage/gap execution notes.
+   - Evaluates the 9:35 AM green-candle confirmed opening window within `[-1.0%, +1.5%]` overnight gaps, deducting `0.04%` round-trip slippage and re-evaluating win probability & EV after catalyst TP scaling.
+   - Outputs **TP points**, **SL points**, target prices, win probability, risk:reward, time-to-TP, and exact execution/leverage guardrails.
 
 ## One-Time Setup
 
@@ -80,6 +82,8 @@ Useful flags:
 
 ```bash
 newstrader scan --all-tickers     # Include non-S&P 500 stocks
+newstrader scan --blind-open      # Test blind 9:30 AM entry without 9:35 green-bar filter
+newstrader scan --max-atr 0.06    # Allow higher-volatility tickers up to 6% ATR
 newstrader scan --legacy-tp       # Use v1 wider TP grid (RR >= 0.75)
 newstrader scan --json-output     # Structured JSON output
 ```
@@ -87,7 +91,7 @@ newstrader scan --json-output     # Structured JSON output
 ### 2. Analyze Any Specific Ticker
 
 ```bash
-newstrader analyze NVDA --event "Next-gen GPU launch"
+newstrader analyze MSFT --event "Copilot hardware launch"
 ```
 
 ### 3. Nightly Scheduled Alerts (`watch`)
@@ -107,3 +111,6 @@ Environment overrides:
 - `NEWSTRADER_SP500_ONLY=true` — limit `scan` / `watch` to S&P 500 stocks (`false` for all stocks)
 - `NEWSTRADER_EXTENDED_RESOURCES=true` — use `5y` daily + `730d` 1h intraday priors alongside `60d` 5m bars
 - `NEWSTRADER_TIGHT_TP_MODE=true` — use `0.80×` tight-TP grid and up to `12.0x` Active Signal leverage (`false` for v1)
+- `NEWSTRADER_OPEN_CONFIRMATION=true` — require `9:30–9:35` green candle & gap filter (`false` for blind 9:30 open)
+- `NEWSTRADER_MAX_ATR_PCT=0.040` — skip/throttle stocks with 14-day ATR ≥ `4.0%`
+- `NEWSTRADER_MIN_GAP_PCT=-0.010` / `NEWSTRADER_MAX_GAP_PCT=0.015` — acceptable overnight gap range

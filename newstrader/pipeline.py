@@ -40,7 +40,7 @@ def run_scan(
     if not candidates:
         return results, len(raw_items), source_counts
 
-    def _evaluate(cand: LaunchCandidate) -> AlertResult:
+    def _evaluate(cand: LaunchCandidate) -> AlertResult | None:
         snap = fetch_market_snapshot(
             cand.ticker,
             timeout=cfg.request_timeout,
@@ -53,11 +53,18 @@ def run_scan(
             catalyst_confidence=cand.confidence,
             tight_tp_mode=cfg.tight_tp_mode,
             use_extended_resources=cfg.use_extended_resources,
+            require_open_confirmation=cfg.require_open_confirmation,
+            max_atr_pct=cfg.max_atr_pct,
+            min_gap_pct=cfg.min_gap_pct,
+            max_gap_pct=cfg.max_gap_pct,
         )
+        atr_pct = rec.atr_14_points / max(rec.reference_price, 1e-6)
+        if cfg.max_atr_pct > 0.0 and atr_pct >= cfg.max_atr_pct:
+            return None
         return AlertResult(candidate=cand, trade_setup=rec)
 
     with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
-        results = list(pool.map(_evaluate, candidates))
+        results = [r for r in pool.map(_evaluate, candidates) if r is not None]
 
     return results, len(raw_items), source_counts
 
@@ -117,5 +124,9 @@ def run_analyze_ticker(
         catalyst_confidence=cand.confidence,
         tight_tp_mode=cfg.tight_tp_mode,
         use_extended_resources=cfg.use_extended_resources,
+        require_open_confirmation=cfg.require_open_confirmation,
+        max_atr_pct=cfg.max_atr_pct,
+        min_gap_pct=cfg.min_gap_pct,
+        max_gap_pct=cfg.max_gap_pct,
     )
     return AlertResult(candidate=cand, trade_setup=rec)
