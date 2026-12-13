@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ai = ["google-genai>=1.0"]
+ai = ["google-genai>=3.8.0"]
 
 [project.scripts]
 newstrader = "newstrader.cli:main"

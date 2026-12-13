@@ -33,6 +33,32 @@ def _deterministic_explanation(
     return f"{lead.title} (Source: {lead.source_name}, window: {launch_window})."
 
 
+def call_gemini_interaction(
+    prompt: str,
+    gemini_api_key: str | None,
+    response_schema: dict | None = None,
+) -> str | None:
+    """Invoke Gemini 4 Hydrogen via Interactions API, returning response text or None on fallback."""
+    if not gemini_api_key:
+        return None
+    try:
+        from google import genai
+
+        client = genai.Client(api_key=gemini_api_key)
+        kwargs: dict = {"model": "gemini-4-hydrogen", "input": prompt}
+        if response_schema is not None:
+            kwargs["response_format"] = {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": response_schema,
+            }
+        interaction = client.interactions.create(**kwargs)
+        text = (interaction.output_text or "").strip()
+        return text or None
+    except Exception:
+        return None
+
+
 def synthesize_explanation(
     ticker: str,
     company_name: str,
@@ -45,27 +71,17 @@ def synthesize_explanation(
     if not gemini_api_key or not sources:
         return _deterministic_explanation(company_name, product_name, launch_window, sources)
 
-    try:
-        from google import genai
-
-        client = genai.Client(api_key=gemini_api_key)
-        bullets = "\n".join(
-            f"- [{s.source_name} | {s.platform}] {s.title}: {s.snippet[:220]}"
-            for s in sources[:5]
-        )
-        prompt = (
-            f"Summarize in 2 concise sentences what product/platform {company_name} ({ticker}) "
-            f"is releasing around {launch_window}, and why it could trigger an initial market pop. "
-            f"Stick strictly to facts in the sources below.\n\n{bullets}"
-        )
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-        )
-        text = (resp.text or "").strip()
-        if text:
-            return text
-    except Exception:
-        pass
+    bullets = "\n".join(
+        f"- [{s.source_name} | {s.platform}] {s.title}: {s.snippet[:220]}"
+        for s in sources[:5]
+    )
+    prompt = (
+        f"Summarize in 2 concise sentences what product/platform {company_name} ({ticker}) "
+        f"is releasing around {launch_window}, and why it could trigger an initial market pop. "
+        f"Stick strictly to facts in the sources below.\n\n{bullets}"
+    )
+    text = call_gemini_interaction(prompt, gemini_api_key=gemini_api_key)
+    if text:
+        return text
 
     return _deterministic_explanation(company_name, product_name, launch_window, sources)

@@ -111,14 +111,26 @@ def _draw_kpi_card(
 def render_winrate_dashboard(data: dict, out_path: Path) -> None:
     """Render a clean, easy-to-read Current Algorithm Win Rate dashboard."""
     _setup_style()
-    v2 = data["current_intraday_60d"]
-    v1 = data.get("v1_baseline_60d", v2)
-    sp500_v2 = data.get("sp500_v2_60d", v2)
+    v3_sp = data.get("sp500_v3_60d", data["current_intraday_60d"])
+    v3_all = data["current_intraday_60d"]
+    v2 = data.get("v2_unfiltered_60d", v3_all)
+    v1 = data.get("v1_baseline_60d", v3_all)
+
+    oos_v3_sp = v3_sp["oos_walk_forward"]
     oos_v2 = v2["oos_walk_forward"]
     oos_v1 = v1["oos_walk_forward"]
 
-    per_ticker = pd.DataFrame(v2["per_ticker"])
+    per_ticker = pd.DataFrame(v3_sp["per_ticker"])
     active_tickers = per_ticker[per_ticker["is_active_signal"]].sort_values("win_probability", ascending=False)
+    if len(active_tickers) < 10:
+        display_tickers = pd.concat(
+            [
+                active_tickers,
+                per_ticker[~per_ticker["is_active_signal"]].sort_values("win_probability", ascending=False),
+            ]
+        ).head(10)
+    else:
+        display_tickers = active_tickers.head(10)
 
     fig = plt.figure(figsize=(14.5, 8.6), dpi=220)
 
@@ -126,7 +138,7 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
     fig.text(
         0.04,
         0.945,
-        "NewsTrader  |  Current Algorithm Win Rate",
+        "NewsTrader v3  |  Current Algorithm Win Rate",
         fontsize=20,
         fontweight="bold",
         color=TEXT_PRIMARY,
@@ -135,10 +147,10 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         0.04,
         0.910,
         (
-            f"Live 60-day intraday scan across {v2['tickers_evaluated']} tracked stocks  •  "
-            f"v2 uses 5-year history, S&P 500 focus & tighter profit targets"
+            f"S&P 500 focus  •  Skips ATR ≥ 4% & >+1.5% gaps  •  9:35 AM green-candle confirmation  •  "
+            f"2y 1h prior + 60d 5m bars"
         ),
-        fontsize=11,
+        fontsize=10.8,
         color=TEXT_MUTED,
     )
 
@@ -155,9 +167,9 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         card_y,
         card_w,
         card_h,
-        "ACTIVE TRADE SIGNALS (CURRENT)",
-        f"{v2['active_mean_win_prob']:.1f}%",
-        f"{v2['active_signal_count']} qualifying stocks  •  +{v2['active_mean_ev_pct']:.3f}% avg expected return",
+        "v3 ACTIVE SIGNALS (OOS UNSEEN DAYS)",
+        f"{oos_v3_sp['active']['hit_tp_win_rate']:.1f}%",
+        f"{oos_v3_sp['active']['pos_net_rate']:.1f}% profitable  •  +{oos_v3_sp['active']['mean_net_ret_pct']:.3f}% avg return",
         GREEN,
     )
     _draw_kpi_card(
@@ -166,9 +178,9 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         card_y,
         card_w,
         card_h,
-        "OUT-OF-SAMPLE TESTED (UNSEEN DAYS)",
-        f"{oos_v2['active']['hit_tp_win_rate']:.1f}%",
-        f"{oos_v2['active']['pos_net_rate']:.1f}% finished profitable  •  +{oos_v2['active']['mean_net_ret_pct']:.3f}% avg return",
+        "v3 ALL QUALIFYING S&P 500 (OOS)",
+        f"{oos_v3_sp['all']['hit_tp_win_rate']:.1f}%",
+        f"{oos_v3_sp['all']['pos_net_rate']:.1f}% profitable  •  +{oos_v3_sp['all']['mean_net_ret_pct']:.3f}% avg return",
         CYAN,
     )
     _draw_kpi_card(
@@ -177,25 +189,25 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         card_y,
         card_w,
         card_h,
-        "S&P 500 ALL-STOCK AVERAGE",
-        f"{sp500_v2['universe_mean_win_prob']:.1f}%",
-        f"Across {sp500_v2['tickers_evaluated']} S&P 500 stocks  •  {v2['universe_mean_win_prob']:.1f}% across all {v2['tickers_evaluated']}",
+        "CURRENT ACTIVE SIGNALS (IN-SAMPLE)",
+        f"{v3_sp['active_mean_win_prob']:.1f}%",
+        f"{v3_sp['active_signal_count']}/{v3_sp['tickers_evaluated']} S&P 500 setups  •  +{v3_sp['active_mean_ev_pct']:.3f}% avg EV",
         AMBER,
     )
 
-    # Left Panel: Before vs After v2 Upgrade (Out-of-Sample Unseen Days)
+    # Left Panel: v1 -> v2 -> v3 Out-of-Sample Win Rate Progression
     ax_left = fig.add_axes([0.055, 0.11, 0.41, 0.54])
     labels = [
-        "v1 Old Model\n(All Stocks)",
-        "v1 Old Model\n(Active Signals)",
-        "v2 New Model\n(All Stocks)",
-        "v2 New Model\n(Active Signals)",
+        "v1 Legacy\n(All Stocks)",
+        "v2 Tight-TP\n(No Filter)",
+        "v3 Practical\n(All S&P <4%)",
+        "v3 Practical\n(Active Signals)",
     ]
     vals = [
         oos_v1["all"]["hit_tp_win_rate"],
-        oos_v1["active"]["hit_tp_win_rate"],
         oos_v2["all"]["hit_tp_win_rate"],
-        oos_v2["active"]["hit_tp_win_rate"],
+        oos_v3_sp["all"]["hit_tp_win_rate"],
+        oos_v3_sp["active"]["hit_tp_win_rate"],
     ]
     colors = [SLATE, AMBER, CYAN, GREEN]
 
@@ -218,36 +230,38 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
 
     ax_left.set_xticks(x_pos)
     ax_left.set_xticklabels(labels, fontsize=9.8)
-    ax_left.set_ylim(0, 72)
+    ax_left.set_ylim(0, 76)
     ax_left.set_ylabel("Win Rate on Unseen Days (%)", fontsize=10.5)
-    ax_left.set_title("v1 vs. v2 Win Rate (Out-of-Sample Test)", fontsize=13.5, fontweight="bold", pad=14, loc="left")
+    ax_left.set_title("v1 → v2 → v3 Win Rate (Out-of-Sample Test)", fontsize=13.5, fontweight="bold", pad=14, loc="left")
     ax_left.grid(True, axis="y", alpha=0.55)
     ax_left.spines["top"].set_visible(False)
     ax_left.spines["right"].set_visible(False)
 
-    # Right Panel: Top 10 Qualifying Active Trade Signals
+    # Right Panel: Top 10 Qualifying S&P 500 Stocks Today
     ax_right = fig.add_axes([0.555, 0.11, 0.405, 0.54])
-    top10 = active_tickers.head(10).iloc[::-1]
+    top10 = display_tickers.iloc[::-1]
     y_pos = np.arange(len(top10))
+    bar_cols = [GREEN if act else CYAN for act in top10["is_active_signal"]]
 
-    ax_right.barh(y_pos, top10["win_probability"], color=GREEN, alpha=0.90, height=0.62, edgecolor=BG_CANVAS)
+    ax_right.barh(y_pos, top10["win_probability"], color=bar_cols, alpha=0.90, height=0.62, edgecolor=BG_CANVAS)
     ax_right.axvline(50.0, color=TEXT_MUTED, linestyle="--", linewidth=1.1, alpha=0.75)
     ax_right.set_yticks(y_pos)
     ax_right.set_yticklabels(top10["ticker"], fontsize=10.5, fontweight="bold", color=TEXT_PRIMARY)
-    ax_right.set_xlim(0, 86)
+    ax_right.set_xlim(0, 88)
     ax_right.set_xlabel("Win Probability (%)", fontsize=10.5)
-    ax_right.set_title("Top 10 Active Trade Signals Today", fontsize=13.5, fontweight="bold", pad=14, loc="left")
+    ax_right.set_title("Top 10 Qualifying S&P 500 Setups (v3 Rules)", fontsize=13.5, fontweight="bold", pad=14, loc="left")
     ax_right.grid(True, axis="x", alpha=0.55)
     ax_right.spines["top"].set_visible(False)
     ax_right.spines["right"].set_visible(False)
 
     for idx, (_, row) in enumerate(top10.iterrows()):
+        tag = f"EV {row['expected_return_pct']:+.2f}%"
         ax_right.text(
             row["win_probability"] + 1.2,
             idx,
-            f"{row['win_probability']:.1f}%  (+{row['expected_return_pct']:.2f}% EV)",
+            f"{row['win_probability']:.1f}%  ({tag})",
             va="center",
-            fontsize=9.3,
+            fontsize=9.2,
             color=TEXT_PRIMARY,
             fontweight="bold",
         )
@@ -257,7 +271,7 @@ def render_winrate_dashboard(data: dict, out_path: Path) -> None:
         0.025,
         (
             f"Updated {datetime.now(timezone.utc).strftime('%Y-%m-%d')} from live Yahoo Finance data  •  "
-            "Includes 0.04% round-trip slippage  •  Active Signals require ≥52% win rate & positive expected return."
+            "0.04% round-trip slippage  •  Green = Active Signal (≥52% WP & EV > +0.02%)."
         ),
         fontsize=9,
         color=TEXT_MUTED,
@@ -424,19 +438,45 @@ def run_complete_benchmark() -> dict:
             if not df_25.empty:
                 daily_25y[ticker] = df_25
 
-    v2_all = evaluate_current_intraday(snapshots, tight_tp_mode=True, use_extended_resources=True)
-    v1_all = evaluate_current_intraday(snapshots, tight_tp_mode=False, use_extended_resources=False)
+    v3_all = evaluate_current_intraday(
+        snapshots,
+        tight_tp_mode=True,
+        use_extended_resources=True,
+        require_open_confirmation=True,
+        max_atr_pct=0.040,
+    )
     sp500_snaps = {t: s for t, s in snapshots.items() if is_sp500_ticker(t)}
-    sp500_v2 = evaluate_current_intraday(sp500_snaps, tight_tp_mode=True, use_extended_resources=True)
+    v3_sp500 = evaluate_current_intraday(
+        sp500_snaps,
+        tight_tp_mode=True,
+        use_extended_resources=True,
+        require_open_confirmation=True,
+        max_atr_pct=0.040,
+    )
+    v2_unfiltered = evaluate_current_intraday(
+        snapshots,
+        tight_tp_mode=True,
+        use_extended_resources=True,
+        require_open_confirmation=False,
+        max_atr_pct=0.0,
+    )
+    v1_all = evaluate_current_intraday(
+        snapshots,
+        tight_tp_mode=False,
+        use_extended_resources=False,
+        require_open_confirmation=False,
+        max_atr_pct=0.0,
+    )
 
-    tp_first_prob = float(v2_all["tie_break_tp_first_prob"])
+    tp_first_prob = float(v3_all["tie_break_tp_first_prob"])
     bt_25y = backtest_25y_daily_walk_forward(daily_25y, tp_first_prob=tp_first_prob)
 
     return {
         "universe_size": len(tickers),
-        "current_intraday_60d": v2_all,
+        "current_intraday_60d": v3_all,
+        "sp500_v3_60d": v3_sp500,
+        "v2_unfiltered_60d": v2_unfiltered,
         "v1_baseline_60d": v1_all,
-        "sp500_v2_60d": sp500_v2,
         "backtest_25y": bt_25y,
     }
 

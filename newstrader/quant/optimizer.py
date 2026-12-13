@@ -13,7 +13,7 @@ from newstrader.quant.market_data import MarketSnapshot
 SLIPPAGE_ROUND_TRIP_PCT = 0.0004  # 4 bps conservative spread + slippage estimate
 OPEN_WINDOW_BARS = 24  # First 24 x 5m bars = first 2 hours after market open
 OPEN_WINDOW_HOURLY_BARS = 2  # First 2 x 1h bars = first 2 hours after market open
-HOURLY_PRIOR_WEIGHT = 0.05  # Multi-year 1h prior weight per session relative to 5m bars
+HOURLY_PRIOR_WEIGHT = 0.02  # Multi-year 1h prior weight per session relative to 5m bars
 
 
 @dataclass
@@ -67,9 +67,11 @@ def _compute_daily_metrics(daily_df: pd.DataFrame) -> dict[str, float | set]:
     p90_gap = float(gap_pct.dropna().quantile(0.90)) if len(gap_pct.dropna()) >= 5 else 0.015
 
     catalyst_dates: set = set()
+    gap_by_date: dict = {}
     if "timestamp" in df.columns and not df.empty:
         ts_dates = _to_ny_series(df["timestamp"]).dt.date
         catalyst_dates = set(ts_dates[is_catalyst.fillna(False)])
+        gap_by_date = dict(zip(ts_dates, signed_gap_pct.fillna(0.0).astype(float)))
 
     return {
         "atr_14": atr_14,
@@ -78,6 +80,7 @@ def _compute_daily_metrics(daily_df: pd.DataFrame) -> dict[str, float | set]:
         "pop_multiplier": pop_multiplier,
         "p90_gap": p90_gap,
         "catalyst_dates": catalyst_dates,
+        "gap_by_date": gap_by_date,
         "catalyst_days_count": int(is_catalyst.fillna(False).sum()),
     }
 
@@ -90,31 +93,50 @@ def _build_day_sessions(
     weight_scale: float = 1.0,
     before_date=None,
     bar_minutes: float = 5.0,
+    gap_by_date: dict | None = None,
+    min_gap_pct: float | None = None,
+    max_gap_pct: float | None = None,
+    require_green_first_bar: bool = False,
 ) -> list[_DaySession]:
     if intraday_df.empty or weight_scale <= 0.0:
         return []
 
-    df = intraday_df.copy()
-    ts_ny = _to_ny_series(df["timestamp"])
-    df["trade_date"] = ts_ny.dt.date
-    if before_date is not None:
-        df = df[df["trade_date"] < before_date]
-    if df.empty:
+    ts_ny = _to_ny_series(intraday_df["timestamp"])
+    trade_dates = ts_ny.dt.date
+    mask = trade_dates < before_date if before_date is not None else pd.Series(True, index=intraday_df.index)
+    if not bool(mask.any()):
         return []
-    df = df.sort_values("timestamp")
+
+    df = intraday_df.loc[mask].sort_values("timestamp")
+    sorted_dates = trade_dates.loc[df.index]
 
     sessions: list[_DaySession] = []
-    for trade_date, grp in df.groupby("trade_date", sort=True):
+    for trade_date, grp in df.groupby(sorted_dates, sort=True):
         if len(grp) < min_bars:
             continue
+        if gap_by_date is not None and trade_date in gap_by_date:
+            gap = gap_by_date[trade_date]
+            if (min_gap_pct is not None and gap < min_gap_pct) or (
+                max_gap_pct is not None and gap > max_gap_pct
+            ):
+                continue
         window = grp.iloc[:bars_limit]
+        opens = window["open"].to_numpy(dtype=float)
+        highs = window["high"].to_numpy(dtype=float)
+        lows = window["low"].to_numpy(dtype=float)
+        closes = window["close"].to_numpy(dtype=float)
+        if require_green_first_bar:
+            if len(opens) < 2 or closes[0] < opens[0]:
+                continue
+            # Enter at 9:35 AM open (bar 1) after confirming green 9:30-9:35 candle
+            opens, highs, lows, closes = opens[1:], highs[1:], lows[1:], closes[1:]
         is_cat = trade_date in catalyst_dates
         sessions.append(
             _DaySession(
-                opens=window["open"].to_numpy(dtype=float),
-                highs=window["high"].to_numpy(dtype=float),
-                lows=window["low"].to_numpy(dtype=float),
-                closes=window["close"].to_numpy(dtype=float),
+                opens=opens,
+                highs=highs,
+                lows=lows,
+                closes=closes,
                 weight=(2.5 if is_cat else 1.0) * weight_scale,
                 is_catalyst=is_cat,
                 bar_minutes=bar_minutes,
@@ -257,6 +279,10 @@ def optimize_tp_sl(
     catalyst_confidence: float = 0.7,
     tight_tp_mode: bool = True,
     use_extended_resources: bool = True,
+    require_open_confirmation: bool = True,
+    max_atr_pct: float = 0.040,
+    min_gap_pct: float = -0.010,
+    max_gap_pct: float = 0.015,
 ) -> TPSLRecommendation:
     """
     Calculate the optimal Take Profit and Stop Loss (in points and price)
@@ -270,9 +296,22 @@ def optimize_tp_sl(
     pop_multiplier = float(daily_stats["pop_multiplier"])
     p90_gap = float(daily_stats["p90_gap"])
     catalyst_dates = daily_stats["catalyst_dates"]
+    gap_by_date = daily_stats["gap_by_date"]
     assert isinstance(catalyst_dates, set)
+    assert isinstance(gap_by_date, dict)
 
-    sessions_5m = _build_day_sessions(snapshot.intraday_df, catalyst_dates, bar_minutes=5.0)
+    gap_min = min_gap_pct if require_open_confirmation else None
+    gap_max = max_gap_pct if require_open_confirmation else None
+    sessions_5m = _build_day_sessions(
+        snapshot.intraday_df,
+        catalyst_dates,
+        min_bars=8 if require_open_confirmation else 6,
+        bar_minutes=5.0,
+        gap_by_date=gap_by_date,
+        min_gap_pct=gap_min,
+        max_gap_pct=gap_max,
+        require_green_first_bar=require_open_confirmation,
+    )
     sessions_1h: list[_DaySession] = []
     if use_extended_resources and not snapshot.hourly_df.empty:
         first_5m_date = (
@@ -288,6 +327,9 @@ def optimize_tp_sl(
             weight_scale=HOURLY_PRIOR_WEIGHT,
             before_date=first_5m_date,
             bar_minutes=60.0,
+            gap_by_date=gap_by_date,
+            min_gap_pct=gap_min,
+            max_gap_pct=gap_max,
         )
     sessions = sessions_1h + sessions_5m
 
@@ -311,12 +353,12 @@ def optimize_tp_sl(
     )
 
     if best_tuple is None:
-        # Pure daily-ATR fallback if intraday bars weren't available
+        # Pure daily-ATR fallback if insufficient intraday sessions survived filters
         tp_pct = float(np.clip(atr_pct * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03))
         sl_pct = float(np.clip(tp_pct * 0.65, 0.003, 0.02))
         tp_pct_adj = float(np.clip(tp_pct * (1.0 + (pop_multiplier - 1.0) * 0.30 * catalyst_confidence), tp_pct, max(tp_pct, med_cat_pop * 0.85)))
-        win_prob = 0.54
-        ev = (win_prob * tp_pct_adj) - ((1.0 - win_prob) * sl_pct) - SLIPPAGE_ROUND_TRIP_PCT
+        win_prob = 0.50
+        ev = 0.0
         avg_mins = None
     else:
         tp_pct, sl_pct, win_prob, ev, avg_mins = best_tuple
@@ -338,15 +380,34 @@ def optimize_tp_sl(
     lev_budget = 0.15 if tight_tp_mode else 0.12
     lev_cap = 12.0 if tight_tp_mode else 10.0
 
+    no_intraday_sample = best_tuple is None
+    high_beta = max_atr_pct > 0.0 and atr_pct >= max_atr_pct
     raw_lev = lev_budget / max(sl_pct, 0.003)
-    is_caution = ev <= active_ev_floor or win_prob < active_wp_floor
-    if is_caution:
+    is_caution = no_intraday_sample or high_beta or ev <= active_ev_floor or win_prob < active_wp_floor
+    if high_beta or no_intraday_sample:
+        suggested_max_lev = 1.0
+    elif is_caution:
         suggested_max_lev = round(float(np.clip(raw_lev * 0.25, 1.0, 2.5)), 1)
     else:
         suggested_max_lev = round(float(np.clip(raw_lev, 1.0, lev_cap)), 1)
 
     notes: list[str] = []
-    if is_caution:
+    if no_intraday_sample:
+        notes.append(
+            f"Insufficient sample: only {len(sessions)} qualifying intraday sessions (< 8 min); "
+            "using ATR fallback with 1.0x leverage cap."
+        )
+    if high_beta:
+        notes.append(
+            f"High-beta caution: ATR(14) is {atr_pct * 100:.2f}% (>= {max_atr_pct * 100:.1f}% limit); "
+            "skip leveraged entry on extreme-volatility stocks."
+        )
+    if require_open_confirmation:
+        notes.append(
+            f"9:35 AM Rule: enter at 9:35 AM only if overnight gap is within [{min_gap_pct * 100:+.1f}%, {max_gap_pct * 100:+.1f}%] "
+            "and the 9:30-9:35 5m candle closes green; skip red opens or exhaustion gaps."
+        )
+    if ev <= active_ev_floor or win_prob < active_wp_floor:
         notes.append(
             f"Caution: recent {len(sessions)}d open-scalp EV is {ev * 100:+.3f}% (win {win_prob * 100:.1f}%). "
             "Wait for confirmed opening strength above pre-market/open rather than blind market entry."

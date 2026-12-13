@@ -173,6 +173,7 @@ def detect_launch_candidates(
     settings: Settings | None = None,
     now_local: datetime | None = None,
     allow_remote_ticker_lookup: bool = True,
+    apply_limit: bool = True,
 ) -> list[LaunchCandidate]:
     """Filter items for tomorrow's launches, resolve stock tickers, cluster, and rank."""
     cfg = settings or Settings()
@@ -240,4 +241,4 @@ def detect_launch_candidates(
         )
 
     candidates.sort(key=lambda c: (c.confidence, c.buzz_score), reverse=True)
-    return candidates[: cfg.max_results]
+    return candidates[: cfg.max_results] if apply_limit else candidates

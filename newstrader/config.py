@@ -92,6 +92,18 @@ class Settings:
     tight_tp_mode: bool = field(
         default_factory=lambda: os.getenv("NEWSTRADER_TIGHT_TP_MODE", "true").lower() == "true"
     )
+    require_open_confirmation: bool = field(
+        default_factory=lambda: os.getenv("NEWSTRADER_OPEN_CONFIRMATION", "true").lower() == "true"
+    )
+    max_atr_pct: float = field(
+        default_factory=lambda: float(os.getenv("NEWSTRADER_MAX_ATR_PCT", "0.040"))
+    )
+    min_gap_pct: float = field(
+        default_factory=lambda: float(os.getenv("NEWSTRADER_MIN_GAP_PCT", "-0.010"))
+    )
+    max_gap_pct: float = field(
+        default_factory=lambda: float(os.getenv("NEWSTRADER_MAX_GAP_PCT", "0.015"))
+    )
     request_timeout: float = 12.0
     max_workers: int = 10
 
