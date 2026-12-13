@@ -1,0 +1,316 @@
+"""Quantitative TP & Stop Loss optimizer for leveraged opening-pop scalp trades."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import numpy as np
+import pandas as pd
+
+from newstrader.models import TPSLRecommendation
+from newstrader.quant.market_data import MarketSnapshot
+
+
+SLIPPAGE_ROUND_TRIP_PCT = 0.0004  # 4 bps conservative spread + slippage estimate
+OPEN_WINDOW_BARS = 24  # First 24 x 5m bars = first 2 hours after market open
+
+
+@dataclass
+class _DaySession:
+    opens: np.ndarray
+    highs: np.ndarray
+    lows: np.ndarray
+    closes: np.ndarray
+    weight: float
+    is_catalyst: bool
+
+
+def _compute_daily_metrics(daily_df: pd.DataFrame) -> dict[str, float | set]:
+    df = daily_df.copy().reset_index(drop=True)
+    prev_close = df["close"].shift(1)
+    tr = pd.concat(
+        [
+            df["high"] - df["low"],
+            (df["high"] - prev_close).abs(),
+            (df["low"] - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    atr_14 = float(tr.tail(14).mean())
+    last_close = float(df["close"].iloc[-1])
+    atr_pct = atr_14 / max(last_close, 1e-6)
+
+    vol_sma20 = df["volume"].rolling(20, min_periods=5).mean()
+    signed_gap_pct = (df["open"] - prev_close) / prev_close.replace(0, np.nan)
+    gap_pct = signed_gap_pct.abs()
+    open_pop_pct = (df["high"] - df["open"]) / df["open"].replace(0, np.nan)
+
+    # Catalyst-like sessions: positive opening gap (>= +0.6%) or significant volume surge (>= 1.5x 20d avg)
+    is_catalyst = (df["volume"] >= 1.50 * vol_sma20) | (signed_gap_pct >= 0.006)
+    catalyst_pops = open_pop_pct[is_catalyst].dropna()
+    normal_pops = open_pop_pct[~is_catalyst].dropna()
+
+    med_cat_pop = float(catalyst_pops.median()) if len(catalyst_pops) >= 3 else float(open_pop_pct.median())
+    med_norm_pop = float(normal_pops.median()) if len(normal_pops) >= 3 else float(open_pop_pct.median())
+    pop_multiplier = float(np.clip(med_cat_pop / max(med_norm_pop, 1e-4), 1.0, 1.8))
+
+    p90_gap = float(gap_pct.dropna().quantile(0.90)) if len(gap_pct.dropna()) >= 5 else 0.015
+
+    catalyst_dates: set = set()
+    if "timestamp" in df.columns:
+        ts_dates = pd.to_datetime(df["timestamp"]).dt.tz_convert("America/New_York").dt.date
+        catalyst_dates = set(ts_dates[is_catalyst.fillna(False)])
+
+    return {
+        "atr_14": atr_14,
+        "atr_pct": atr_pct,
+        "med_cat_pop": med_cat_pop,
+        "pop_multiplier": pop_multiplier,
+        "p90_gap": p90_gap,
+        "catalyst_dates": catalyst_dates,
+        "catalyst_days_count": int(is_catalyst.fillna(False).sum()),
+    }
+
+
+def _build_day_sessions(intraday_df: pd.DataFrame, catalyst_dates: set) -> list[_DaySession]:
+    if intraday_df.empty:
+        return []
+
+    df = intraday_df.copy()
+    ts_ny = pd.to_datetime(df["timestamp"]).dt.tz_convert("America/New_York")
+    df["trade_date"] = ts_ny.dt.date
+    df = df.sort_values("timestamp")
+
+    sessions: list[_DaySession] = []
+    for trade_date, grp in df.groupby("trade_date", sort=True):
+        if len(grp) < 6:
+            continue
+        window = grp.iloc[:OPEN_WINDOW_BARS]
+        is_cat = trade_date in catalyst_dates
+        sessions.append(
+            _DaySession(
+                opens=window["open"].to_numpy(dtype=float),
+                highs=window["high"].to_numpy(dtype=float),
+                lows=window["low"].to_numpy(dtype=float),
+                closes=window["close"].to_numpy(dtype=float),
+                weight=2.5 if is_cat else 1.0,
+                is_catalyst=is_cat,
+            )
+        )
+    return sessions
+
+
+def _simulate_grid(
+    sessions: list[_DaySession],
+    tp_pct: float,
+    sl_pct: float,
+) -> tuple[float, float, float, float | None]:
+    """
+    Simulate opening-pop scalp across historical 5-min sessions.
+
+    Conservative tie-breaker: if both TP and SL are touched inside the same
+    5-minute candle, assumes SL was triggered first.
+    """
+    weights: list[float] = []
+    returns: list[float] = []
+    tp_minutes: list[float] = []
+    win_weight = 0.0
+    total_weight = 0.0
+
+    for sess in sessions:
+        entry = sess.opens[0]
+        if entry <= 0:
+            continue
+        tp_level = entry * (1.0 + tp_pct)
+        sl_level = entry * (1.0 - sl_pct)
+
+        realized_ret: float | None = None
+        hit_tp = False
+        for idx in range(len(sess.highs)):
+            hit_sl_bar = sess.lows[idx] <= sl_level
+            hit_tp_bar = sess.highs[idx] >= tp_level
+
+            if hit_sl_bar and hit_tp_bar:
+                realized_ret = -sl_pct
+                break
+            if hit_sl_bar:
+                realized_ret = -sl_pct
+                break
+            if hit_tp_bar:
+                realized_ret = tp_pct
+                hit_tp = True
+                tp_minutes.append((idx + 1) * 5.0)
+                break
+
+        if realized_ret is None:
+            # Time-stop exit at end of 2-hour opening window
+            realized_ret = (sess.closes[-1] - entry) / entry
+
+        net_ret = realized_ret - SLIPPAGE_ROUND_TRIP_PCT
+        weights.append(sess.weight)
+        returns.append(net_ret)
+        total_weight += sess.weight
+        if hit_tp:
+            win_weight += sess.weight
+
+    if total_weight <= 0:
+        return 0.0, -0.01, 0.02, None
+
+    w = np.asarray(weights, dtype=float)
+    r = np.asarray(returns, dtype=float)
+    w_norm = w / w.sum()
+    ev = float(np.sum(w_norm * r))
+    var = float(np.sum(w_norm * (r - ev) ** 2))
+    std = float(np.sqrt(max(var, 1e-8)))
+    win_prob = win_weight / total_weight
+    avg_mins = float(np.mean(tp_minutes)) if tp_minutes else None
+    return win_prob, ev, std, avg_mins
+
+
+def optimize_tp_sl(
+    snapshot: MarketSnapshot,
+    catalyst_confidence: float = 0.7,
+) -> TPSLRecommendation:
+    """
+    Calculate the optimal Take Profit and Stop Loss (in points and price)
+    for a leveraged quick-scalp targeting the initial opening pop.
+    """
+    daily_stats = _compute_daily_metrics(snapshot.daily_df)
+    ref_price = snapshot.reference_price
+    atr_14 = float(daily_stats["atr_14"])
+    atr_pct = float(daily_stats["atr_pct"])
+    med_cat_pop = float(daily_stats["med_cat_pop"])
+    pop_multiplier = float(daily_stats["pop_multiplier"])
+    p90_gap = float(daily_stats["p90_gap"])
+    catalyst_dates = daily_stats["catalyst_dates"]
+    assert isinstance(catalyst_dates, set)
+
+    sessions = _build_day_sessions(snapshot.intraday_df, catalyst_dates)
+
+    # Estimate first-15-minute noise floor so SL isn't placed inside normal spread/noise
+    if sessions:
+        early_dips = [
+            max(0.0, (s.opens[0] - float(np.min(s.lows[: min(3, len(s.lows))]))) / s.opens[0])
+            for s in sessions
+            if s.opens[0] > 0
+        ]
+        noise_floor = float(np.percentile(early_dips, 30)) if early_dips else max(0.0025, atr_pct * 0.2)
+    else:
+        noise_floor = max(0.0025, atr_pct * 0.2)
+
+    # Build volatility-scaled candidate grid focused on "a few points up" quick scalps
+    base_tp_grid = np.array([0.003, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
+    base_sl_grid = np.array([0.002, 0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
+    vol_scale = float(np.clip(atr_pct / 0.022, 0.55, 1.8))
+    tp_candidates = np.unique(np.round(base_tp_grid * vol_scale, 5))
+    sl_candidates = np.unique(np.round(base_sl_grid * vol_scale, 5))
+
+    best_score = -1e9
+    best_tuple: tuple[float, float, float, float, float | None] | None = None
+
+    if len(sessions) >= 8:
+        for tp_pct in tp_candidates:
+            for sl_pct in sl_candidates:
+                # Skip excessively wide or inverted-junk ratios for a quick scalp
+                if tp_pct / sl_pct < 0.75:
+                    continue
+                if sl_pct < noise_floor * 0.65:
+                    continue
+
+                win_prob, ev, std, avg_mins = _simulate_grid(sessions, float(tp_pct), float(sl_pct))
+
+                # Leverage-aware score: rewards positive expectancy, high win-rate, and low variance (Kelly-Sharpe),
+                # with a mild preference for faster/tighter pops when confidence is high.
+                if ev <= 0 or win_prob < 0.46:
+                    continue
+
+                sharpe_trade = ev / std
+                kelly_proxy = min(0.5, ev / max(std ** 2, 1e-6) * 0.05)
+                speed_bonus = 0.08 if (avg_mins is not None and avg_mins <= 45.0) else 0.0
+                # Reward clean R:R without letting TP get unrealistically far for a quick scalp
+                tight_scalp_bonus = 0.05 if tp_pct <= max(0.018, atr_pct * 0.75) else 0.0
+
+                score = sharpe_trade + kelly_proxy + (win_prob - 0.5) * 0.6 + speed_bonus + tight_scalp_bonus
+                if score > best_score:
+                    best_score = score
+                    best_tuple = (float(tp_pct), float(sl_pct), win_prob, ev, avg_mins)
+
+        # Fallback if no strictly positive-EV grid cell existed: choose highest-EV non-trivial pair
+        if best_tuple is None:
+            for tp_pct in tp_candidates:
+                for sl_pct in sl_candidates:
+                    if tp_pct / sl_pct < 0.85 or sl_pct < noise_floor * 0.6:
+                        continue
+                    win_prob, ev, std, avg_mins = _simulate_grid(sessions, float(tp_pct), float(sl_pct))
+                    score = (ev / std) + (win_prob - 0.5) * 0.5
+                    if score > best_score:
+                        best_score = score
+                        best_tuple = (float(tp_pct), float(sl_pct), win_prob, ev, avg_mins)
+
+    if best_tuple is None:
+        # Pure daily-ATR fallback if intraday bars weren't available
+        tp_pct = float(np.clip(atr_pct * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03))
+        sl_pct = float(np.clip(tp_pct * 0.65, 0.003, 0.02))
+        win_prob = 0.54
+        ev = (win_prob * tp_pct) - ((1.0 - win_prob) * sl_pct) - SLIPPAGE_ROUND_TRIP_PCT
+        avg_mins = None
+    else:
+        tp_pct, sl_pct, win_prob, ev, avg_mins = best_tuple
+
+    # Mildly scale TP target up within empirical catalyst-pop bounds if high-confidence catalyst
+    catalyst_boost = 1.0 + (pop_multiplier - 1.0) * 0.30 * catalyst_confidence
+    tp_pct_adj = float(np.clip(tp_pct * catalyst_boost, tp_pct, max(tp_pct, med_cat_pop * 0.85)))
+
+    tp_points = round(max(0.05, ref_price * tp_pct_adj), 2)
+    sl_points = round(max(0.04, ref_price * sl_pct), 2)
+    tp_price = round(ref_price + tp_points, 2)
+    sl_price = round(max(0.01, ref_price - sl_points), 2)
+
+    rr_ratio = round(tp_points / max(sl_points, 1e-6), 2)
+    # Conservative max leverage so a single SL hit risks ~12% of position margin,
+    # scaled down automatically if empirical EV <= 0 or win rate < 50%.
+    raw_lev = 0.12 / max(sl_pct, 0.003)
+    if ev <= 0 or win_prob < 0.50:
+        suggested_max_lev = round(float(np.clip(raw_lev * 0.25, 1.0, 2.5)), 1)
+    else:
+        suggested_max_lev = round(float(np.clip(raw_lev, 1.0, 10.0)), 1)
+
+    notes: list[str] = []
+    if ev <= 0 or win_prob < 0.50:
+        notes.append(
+            f"Caution: recent {len(sessions)}d open-scalp EV is {ev * 100:+.3f}% (win {win_prob * 100:.1f}%). "
+            "Wait for confirmed opening strength above pre-market/open rather than blind market entry."
+        )
+    if p90_gap > sl_pct:
+        notes.append(
+            f"90th-pct overnight gap is {p90_gap * 100:.2f}% (> SL {sl_pct * 100:.2f}%). "
+            "Enter near market open or use a tight limit so an overnight gap doesn't jump your stop."
+        )
+    if not notes:
+        notes.append(
+            f"Target the first 30-90 min opening pop (avg catalyst pop +${ref_price * med_cat_pop:.2f} pts). "
+            "Exit automatically at TP before momentum fades."
+        )
+    exec_note = " ".join(notes)
+
+    return TPSLRecommendation(
+        ticker=snapshot.ticker,
+        reference_price=round(ref_price, 2),
+        tp_points=tp_points,
+        sl_points=sl_points,
+        tp_price=tp_price,
+        sl_price=sl_price,
+        tp_pct=round(tp_pct_adj * 100.0, 2),
+        sl_pct=round(sl_pct * 100.0, 2),
+        reward_risk_ratio=rr_ratio,
+        win_probability=round(win_prob * 100.0, 1),
+        expected_return_pct=round(ev * 100.0, 3),
+        avg_minutes_to_tp=round(avg_mins, 1) if avg_mins is not None else None,
+        atr_14_points=round(atr_14, 2),
+        avg_open_pop_points=round(ref_price * med_cat_pop, 2),
+        catalyst_pop_multiplier=round(pop_multiplier, 2),
+        overnight_gap_p90_pct=round(p90_gap * 100.0, 2),
+        suggested_max_leverage=suggested_max_lev,
+        sample_days_analyzed=len(sessions),
+        catalyst_days_found=int(daily_stats["catalyst_days_count"]),
+        execution_note=exec_note,
+    )
