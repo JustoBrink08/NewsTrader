@@ -101,10 +101,9 @@ def evaluate_current_intraday(
         if not snap.intraday_df.empty:
             tp_p = rec.tp_pct / 100.0
             sl_p = rec.sl_pct / 100.0
-            df5 = snap.intraday_df.copy()
-            df5["trade_date"] = _to_ny_series(df5["timestamp"]).dt.date
-            for _, grp in df5.groupby("trade_date", sort=True):
-                grp = grp.sort_values("timestamp")
+            df5_sorted = snap.intraday_df.sort_values("timestamp")
+            trade_dates_s = _to_ny_series(df5_sorted["timestamp"]).dt.date
+            for _, grp in df5_sorted.groupby(trade_dates_s, sort=True):
                 if len(grp) < 6:
                     continue
                 entry = float(grp["open"].iloc[0])
@@ -181,8 +180,8 @@ def evaluate_current_intraday(
                             oos_groups["catalyst"].append(outcome)
 
     rec_df = pd.DataFrame(ticker_rows)
-    active_df = rec_df[rec_df["is_active_signal"]]
-    caution_df = rec_df[~rec_df["is_active_signal"]]
+    active_df = rec_df[rec_df["is_active_signal"]] if not rec_df.empty else rec_df
+    caution_df = rec_df[~rec_df["is_active_signal"]] if not rec_df.empty else rec_df
 
     def _summarize_oos(rows: list[tuple[bool, bool, float]]) -> dict[str, float | int]:
         if not rows:
@@ -225,20 +224,32 @@ def backtest_25y_daily_walk_forward(
     warmup_days: int = 252,
     train_window: int = 60,
     rebalance_days: int = 20,
+    tight_tp_mode: bool = True,
+    max_atr_pct: float = 0.040,
+    min_gap_pct: float = -0.010,
+    max_gap_pct: float = 0.015,
 ) -> dict[str, Any]:
     """
     Run a strictly causal 25-year daily walk-forward backtest across all tickers.
 
-    For each ticker (starting after `warmup_days` so IPOs enter cleanly without lookahead):
-    - Every `rebalance_days` trading days, runs NewsTrader's grid optimization over the
-      trailing `train_window` sessions (with 2.5x catalyst-day weighting and 4 bps slippage).
-    - Tracks both the Walk-Forward Grid Strategy (separating Active Signal Gate where
-      train win_prob >= 50% and EV > 0 vs Caution Gate) and the Daily-ATR Fallback Rule.
-    - Reports both strict SL-first conservative win rates and 5m-calibrated win rates using
-      the empirically observed `tp_first_prob` on dual-touch daily bars.
+    Aligns with NewsTrader v3 grid rules (`tight_tp_mode`, `max_atr_pct`, and
+    `[min_gap_pct, max_gap_pct]` gap filter) while reporting both conservative SL-first
+    and 5m-calibrated win rates.
     """
-    base_tp = np.array([0.004, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
-    base_sl = np.array([0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
+    if tight_tp_mode:
+        base_tp = np.array([0.0025, 0.0035, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.016, 0.020]) * 0.80
+        base_sl = np.array([0.0025, 0.0035, 0.005, 0.007, 0.0095, 0.0125, 0.016, 0.020])
+        min_rr_ratio = 0.55
+        min_wp = 0.52
+        wp_weight = 1.1
+        active_ev_floor = 0.0002
+    else:
+        base_tp = np.array([0.004, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
+        base_sl = np.array([0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
+        min_rr_ratio = 0.75
+        min_wp = 0.46
+        wp_weight = 0.6
+        active_ev_floor = 0.0
 
     wf_cols: dict[str, list[np.ndarray]] = {
         "year": [],
@@ -276,6 +287,7 @@ def backtest_25y_daily_walk_forward(
         gap = (o - pc) / np.where(pc > 0, pc, np.nan)
         is_gap = gap >= 0.006
         is_cat = is_gap | ((vsma20 > 0) & (v >= 1.50 * vsma20))
+        gap_ok = (~np.isnan(gap)) & (gap >= min_gap_pct) & (gap <= max_gap_pct)
 
         t_wins_cons: list[np.ndarray] = []
         t_wins_calib: list[np.ndarray] = []
@@ -289,14 +301,24 @@ def backtest_25y_daily_walk_forward(
                 continue
 
             ap = float(atr14[block_start] / pc[block_start])
+            if max_atr_pct > 0.0 and ap >= max_atr_pct:
+                continue
             vol_scale = float(np.clip(ap / 0.022, 0.55, 1.8))
             tp_c = np.unique(np.round(base_tp * vol_scale, 5))
             sl_c = np.unique(np.round(base_sl * vol_scale, 5))
 
             tr_slice = slice(block_start - train_window, block_start)
-            to, th, tl, tc = o[tr_slice], h[tr_slice], l[tr_slice], c[tr_slice]
-            w_tr = np.where(is_cat[tr_slice], 2.5, 1.0)
+            tr_mask = (o[tr_slice] > 0) & gap_ok[tr_slice]
+            if int(np.sum(tr_mask)) < 8:
+                tr_mask = o[tr_slice] > 0
+            to = o[tr_slice][tr_mask]
+            th = h[tr_slice][tr_mask]
+            tl = l[tr_slice][tr_mask]
+            tc = c[tr_slice][tr_mask]
+            w_tr = np.where(is_cat[tr_slice][tr_mask], 2.5, 1.0)
             w_sum = float(w_tr.sum())
+            if w_sum <= 0:
+                continue
             w_norm = w_tr / w_sum
 
             best_score = -1e9
@@ -305,7 +327,7 @@ def backtest_25y_daily_walk_forward(
 
             for tp_pct in tp_c:
                 for sl_pct in sl_c:
-                    if tp_pct / sl_pct < 0.75:
+                    if tp_pct / sl_pct < min_rr_ratio:
                         continue
                     ht = th >= to * (1.0 + tp_pct)
                     hs = tl <= to * (1.0 - sl_pct)
@@ -313,12 +335,12 @@ def backtest_25y_daily_walk_forward(
                     wp = float(np.sum(w_tr * (ht & ~hs)) / w_sum)
                     ev = float(np.sum(w_norm * ret))
                     std = float(np.sqrt(max(np.sum(w_norm * (ret - ev) ** 2), 1e-8)))
-                    if ev > 0.0 and wp >= 0.46:
-                        sc = (ev / std) + min(0.5, ev / max(std ** 2, 1e-6) * 0.05) + (wp - 0.5) * 0.6
+                    if ev > 0.0 and wp >= min_wp:
+                        sc = (ev / std) + min(0.5, ev / max(std ** 2, 1e-6) * 0.05) + (wp - 0.5) * wp_weight
                         if sc > best_score:
                             best_score = sc
                             best_pair = (float(tp_pct), float(sl_pct))
-                            best_active = wp >= 0.50 and ev > 0.0
+                            best_active = wp >= min_wp and ev > active_ev_floor
 
             if best_pair is None:
                 tp_f = float(np.clip(ap * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03))
@@ -328,18 +350,20 @@ def backtest_25y_daily_walk_forward(
             else:
                 tp_p, sl_p = best_pair
 
-            # Evaluate out-of-sample block vectorized
-            bo = o[block_start:block_end]
-            valid = bo > 0
+            # Evaluate out-of-sample block vectorized (respecting ATR & gap filters)
+            bo_raw = o[block_start:block_end]
+            b_pc_raw = pc[block_start:block_end]
+            b_atr_raw = atr14[block_start:block_end]
+            b_ap_raw = b_atr_raw / np.where(b_pc_raw > 0, b_pc_raw, np.nan)
+            atr_ok = (b_ap_raw < max_atr_pct) if max_atr_pct > 0.0 else np.ones(len(bo_raw), dtype=bool)
+            valid = (bo_raw > 0) & gap_ok[block_start:block_end] & atr_ok
             if not np.any(valid):
                 continue
-            bo = bo[valid]
+            bo = bo_raw[valid]
             bh = h[block_start:block_end][valid]
             bl = l[block_start:block_end][valid]
             bc = c[block_start:block_end][valid]
-            b_pc = pc[block_start:block_end][valid]
-            b_atr = atr14[block_start:block_end][valid]
-            b_ap = b_atr / np.where(b_pc > 0, b_pc, np.nan)
+            b_ap = b_ap_raw[valid]
 
             ht = bh >= bo * (1.0 + tp_p)
             hs = bl <= bo * (1.0 - sl_p)

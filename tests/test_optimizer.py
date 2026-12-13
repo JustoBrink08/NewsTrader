@@ -159,6 +159,10 @@ class TestOptimizer(unittest.TestCase):
         rec = optimize_tp_sl(snap, require_open_confirmation=True, use_extended_resources=False)
         self.assertEqual(rec.sample_days_analyzed, 0)
         self.assertIn("9:35 AM Rule", rec.execution_note)
+        self.assertEqual(rec.suggested_max_leverage, 1.0)
+        self.assertEqual(rec.win_probability, 50.0)
+        self.assertEqual(rec.expected_return_pct, 0.0)
+        self.assertIn("Insufficient sample", rec.execution_note)
 
         # Even with green bars, an impossible gap ceiling skips all sessions
         snap_green = _make_synthetic_snapshot(ref_price=100.0)

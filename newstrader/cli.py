@@ -71,7 +71,7 @@ def scan(
     if json_output:
         click.echo(json.dumps([r.model_dump(mode="json") for r in results], indent=2))
     else:
-        click.echo(render_alerts(results, total_scanned=total_items, source_counts=source_counts))
+        click.echo(render_alerts(results, total_scanned=total_items, source_counts=source_counts, settings=cfg))
 
     if notify and cfg.notify_macos and results:
         top = results[0]
@@ -99,7 +99,7 @@ def analyze(ticker: str, event: str, confirm_935: bool | None, tight_tp: bool | 
     if json_output:
         click.echo(json.dumps(res.model_dump(mode="json"), indent=2))
     else:
-        click.echo(render_alerts([res]))
+        click.echo(render_alerts([res], settings=cfg))
 
 
 @main.command()
@@ -133,7 +133,7 @@ def watch(
 
     def _execute_once() -> None:
         results, total_items, source_counts = run_scan(settings=cfg)
-        click.echo(render_alerts(results, total_scanned=total_items, source_counts=source_counts))
+        click.echo(render_alerts(results, total_scanned=total_items, source_counts=source_counts, settings=cfg))
         if cfg.notify_macos and results:
             tickers = ", ".join(r.candidate.ticker for r in results[:4])
             send_macos_notification(

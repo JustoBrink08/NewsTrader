@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from datetime import datetime
 
+from newstrader.config import Settings
 from newstrader.models import AlertResult
 
 
@@ -37,8 +38,10 @@ def render_alerts(
     results: list[AlertResult],
     total_scanned: int | None = None,
     source_counts: dict[str, int] | None = None,
+    settings: Settings | None = None,
 ) -> str:
     """Format AlertResult list into a clean, easy-to-read terminal report."""
+    cfg = settings or Settings()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M %Z").strip()
     lines: list[str] = []
     lines.append("=" * 72)
@@ -98,14 +101,16 @@ def render_alerts(
                     f"    1. High-Beta Guardrail : ATR(14) exceeds limit (${ts.atr_14_points:.2f}); skip leveraged scalp or cap at 1.0x."
                 )
             elif "9:35 AM Rule:" in ts.execution_note:
+                min_g = cfg.min_gap_pct * 100.0
+                max_g = cfg.max_gap_pct * 100.0
                 lines.append(
-                    f"    1. Pre-Open Gap Check  : At 9:29 AM ET, confirm overnight gap from ${ts.reference_price:.2f} is within [-1.0%, +1.5%]; skip big gaps."
+                    f"    1. Pre-Open Gap Check  : At 9:29 AM ET, confirm overnight gap from ${ts.reference_price:.2f} is within [{min_g:+.1f}%, {max_g:+.1f}%]; skip big gaps."
                 )
                 lines.append(
                     "    2. 9:35 AM Confirm     : Wait out 9:30-9:35 AM ET. Enter LONG at 9:35 only if the first 5m candle closes green (skip red opens)."
                 )
                 lines.append(
-                    f"    3. Bracket Order       : Enter up to {ts.suggested_max_leverage:.1f}x lev; set TP +{ts.tp_pct:.2f}% (+${ts.tp_points:.2f} / ~${ts.tp_price:.2f}) & SL -{ts.sl_pct:.2f}% (-${ts.sl_points:.2f} / ~${ts.sl_price:.2f})."
+                    f"    3. Bracket Order       : Enter up to {ts.suggested_max_leverage:.1f}x lev; set TP +{ts.tp_pct:.2f}% (~+${ts.tp_points:.2f}) & SL -{ts.sl_pct:.2f}% (~-${ts.sl_points:.2f}) from 9:35 fill."
                 )
                 lines.append(
                     "    4. 2-Hour Time-Stop    : Exit any remaining shares at 11:30 AM ET if neither TP nor SL has hit."

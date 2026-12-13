@@ -1,9 +1,18 @@
 """Tests for decoupled product favorability scoring and strategy step display."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from newstrader.analyzer.sentiment import _AnalystSnapshot, analyze_product_favorability
+from newstrader.analyzer.sentiment import (
+    _POS_WS_PHRASES,
+    _POS_WS_WORDS,
+    _NEG_WS_WORDS,
+    _AnalystSnapshot,
+    _score_items,
+    analyze_product_favorability,
+    fetch_wallstreet_consensus,
+)
+from newstrader.config import Settings
 from newstrader.display import render_alerts
 from newstrader.models import AlertResult, LaunchCandidate, RawItem
 from newstrader.quant.optimizer import optimize_tp_sl
@@ -92,8 +101,70 @@ class TestSentimentAndDisplay(unittest.TestCase):
         self.assertIn("2. 9:35 AM Confirm", rendered)
         self.assertIn("3. Bracket Order", rendered)
         self.assertIn("4. 2-Hour Time-Stop", rendered)
+        self.assertIn("from 9:35 fill", rendered)
+        self.assertNotIn("~$1", rendered)
         self.assertIn("PRODUCT FAVORABILITY (User Determiner — Not Used in Algo):", rendered)
         self.assertLess(fav.favorability_pct, 35.0)
+
+        custom_cfg = Settings(min_gap_pct=-0.02, max_gap_pct=0.01)
+        rendered_custom = render_alerts([AlertResult(candidate=cand, trade_setup=rec)], settings=custom_cfg)
+        self.assertIn("[-2.0%, +1.0%]", rendered_custom)
+
+    def test_phrase_matching_negation_and_wallstreet_crumb_refresh(self) -> None:
+        items = [
+            RawItem(
+                title="Firm calls stock a top pick with no issues and not bad outlook",
+                snippet="",
+                url="https://example.com/1",
+                source_name="News",
+                platform="article",
+            )
+        ]
+        score, pos_hits, neg_hits = _score_items(
+            items,
+            _POS_WS_WORDS,
+            _NEG_WS_WORDS,
+            pos_phrases=_POS_WS_PHRASES,
+        )
+        self.assertIsNotNone(score)
+        assert score is not None
+        self.assertGreater(score, 55.0)
+        self.assertGreaterEqual(pos_hits, 1)
+        self.assertEqual(neg_hits, 0)
+
+        # Mock Yahoo Finance 401 -> crumb refresh -> 200 quoteSummary JSON
+        resp_401 = MagicMock(status_code=401)
+        resp_200 = MagicMock(status_code=200)
+        resp_200.json.return_value = {
+            "quoteSummary": {
+                "result": [
+                    {
+                        "recommendationTrend": {
+                            "trend": [{"strongBuy": 10, "buy": 10, "hold": 5, "sell": 0, "strongSell": 0}]
+                        },
+                        "financialData": {
+                            "recommendationKey": "buy",
+                            "currentPrice": {"raw": 100.0},
+                            "targetMeanPrice": {"raw": 120.0},
+                            "numberOfAnalystOpinions": {"raw": 25},
+                        },
+                    }
+                ]
+            }
+        }
+        mock_sess = MagicMock()
+        mock_sess.get.side_effect = [resp_401, resp_200]
+        with (
+            patch("newstrader.analyzer.sentiment._get_yahoo_session", return_value=mock_sess),
+            patch("newstrader.analyzer.sentiment._get_yahoo_crumb", side_effect=["stale", "fresh"]),
+        ):
+            snap = fetch_wallstreet_consensus("AAPL")
+
+        self.assertIn("20 Buy / 5 Hold / 0 Sell", snap.summary_label)
+        self.assertIn("+20.0% vs spot", snap.summary_label)
+        self.assertIsNotNone(snap.score_pct)
+        assert snap.score_pct is not None
+        self.assertGreater(snap.score_pct, 80.0)
 
 
 if __name__ == "__main__":

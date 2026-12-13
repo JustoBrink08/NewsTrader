@@ -101,17 +101,17 @@ def _build_day_sessions(
     if intraday_df.empty or weight_scale <= 0.0:
         return []
 
-    df = intraday_df.copy()
-    ts_ny = _to_ny_series(df["timestamp"])
-    df["trade_date"] = ts_ny.dt.date
-    if before_date is not None:
-        df = df[df["trade_date"] < before_date]
-    if df.empty:
+    ts_ny = _to_ny_series(intraday_df["timestamp"])
+    trade_dates = ts_ny.dt.date
+    mask = trade_dates < before_date if before_date is not None else pd.Series(True, index=intraday_df.index)
+    if not bool(mask.any()):
         return []
-    df = df.sort_values("timestamp")
+
+    df = intraday_df.loc[mask].sort_values("timestamp")
+    sorted_dates = trade_dates.loc[df.index]
 
     sessions: list[_DaySession] = []
-    for trade_date, grp in df.groupby("trade_date", sort=True):
+    for trade_date, grp in df.groupby(sorted_dates, sort=True):
         if len(grp) < min_bars:
             continue
         if gap_by_date is not None and trade_date in gap_by_date:
@@ -353,12 +353,12 @@ def optimize_tp_sl(
     )
 
     if best_tuple is None:
-        # Pure daily-ATR fallback if intraday bars weren't available
+        # Pure daily-ATR fallback if insufficient intraday sessions survived filters
         tp_pct = float(np.clip(atr_pct * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03))
         sl_pct = float(np.clip(tp_pct * 0.65, 0.003, 0.02))
         tp_pct_adj = float(np.clip(tp_pct * (1.0 + (pop_multiplier - 1.0) * 0.30 * catalyst_confidence), tp_pct, max(tp_pct, med_cat_pop * 0.85)))
-        win_prob = 0.54
-        ev = (win_prob * tp_pct_adj) - ((1.0 - win_prob) * sl_pct) - SLIPPAGE_ROUND_TRIP_PCT
+        win_prob = 0.50
+        ev = 0.0
         avg_mins = None
     else:
         tp_pct, sl_pct, win_prob, ev, avg_mins = best_tuple
@@ -380,10 +380,11 @@ def optimize_tp_sl(
     lev_budget = 0.15 if tight_tp_mode else 0.12
     lev_cap = 12.0 if tight_tp_mode else 10.0
 
+    no_intraday_sample = best_tuple is None
     high_beta = max_atr_pct > 0.0 and atr_pct >= max_atr_pct
     raw_lev = lev_budget / max(sl_pct, 0.003)
-    is_caution = high_beta or ev <= active_ev_floor or win_prob < active_wp_floor
-    if high_beta:
+    is_caution = no_intraday_sample or high_beta or ev <= active_ev_floor or win_prob < active_wp_floor
+    if high_beta or no_intraday_sample:
         suggested_max_lev = 1.0
     elif is_caution:
         suggested_max_lev = round(float(np.clip(raw_lev * 0.25, 1.0, 2.5)), 1)
@@ -391,6 +392,11 @@ def optimize_tp_sl(
         suggested_max_lev = round(float(np.clip(raw_lev, 1.0, lev_cap)), 1)
 
     notes: list[str] = []
+    if no_intraday_sample:
+        notes.append(
+            f"Insufficient sample: only {len(sessions)} qualifying intraday sessions (< 8 min); "
+            "using ATR fallback with 1.0x leverage cap."
+        )
     if high_beta:
         notes.append(
             f"High-beta caution: ATR(14) is {atr_pct * 100:.2f}% (>= {max_atr_pct * 100:.1f}% limit); "

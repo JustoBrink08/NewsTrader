@@ -127,6 +127,18 @@ class TestBacktest(unittest.TestCase):
         self.assertGreaterEqual(len(result["annual"]), 1)
         self.assertEqual(len(result["per_ticker"]), 1)
 
+    def test_evaluate_current_intraday_handles_all_filtered_or_empty(self) -> None:
+        empty_res = evaluate_current_intraday({})
+        self.assertEqual(empty_res["tickers_evaluated"], 0)
+        self.assertEqual(empty_res["active_signal_count"], 0)
+
+        snap = _make_weekday_intraday_snapshot(days=26, ref_price=100.0)
+        snap.daily_df["high"] = snap.daily_df["open"] * 1.05
+        snap.daily_df["low"] = snap.daily_df["open"] * 0.95
+        filtered_res = evaluate_current_intraday({"HIGHVOL": snap}, max_atr_pct=0.04)
+        self.assertEqual(filtered_res["tickers_evaluated"], 0)
+        self.assertEqual(filtered_res["skipped_high_beta"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,8 +4,8 @@ Night-before product & platform launch scanner with a quantitative intraday Take
 
 ![v3 Active Signal Win Rate](https://img.shields.io/badge/v3_Active_Signals-61.2%25_WP_(60.0%25_OOS)-3fb950?style=for-the-badge)
 ![v3 Profitable Sessions](https://img.shields.io/badge/v3_OOS_Profitable-60.0%25_(+0.152%25_EV)-58a6ff?style=for-the-badge)
-![25-Year Active Gate](https://img.shields.io/badge/25y_Active_Signals-54.2%25_(2002--2026)-bc8cff?style=for-the-badge)
-![Universe Tested](https://img.shields.io/badge/Backtested-294%2C178_Trade--Days-d29922?style=for-the-badge)
+![25-Year Active Gate](https://img.shields.io/badge/25y_Active_Signals-56.2%25_(2002--2026)-bc8cff?style=for-the-badge)
+![Universe Tested](https://img.shields.io/badge/Backtested-181%2C832_Qualifying_Days-d29922?style=for-the-badge)
 
 ## Current Win Rate & 25-Year Track Record
 

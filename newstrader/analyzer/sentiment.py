@@ -10,8 +10,10 @@ import threading
 
 from pydantic import BaseModel, Field
 
+from newstrader.analyzer.explainer import call_gemini_interaction
 from newstrader.models import ProductFavorability, RawItem
 from newstrader.quant.market_data import _get_yahoo_session
+from newstrader.sources.collector import _dedupe_items
 from newstrader.sources.social import fetch_bluesky_search, fetch_hacker_news, fetch_reddit_search
 from newstrader.sources.web_search import search_duckduckgo, search_google_news_rss
 
@@ -36,13 +38,16 @@ _NEG_PUBLIC_WORDS = {
 _POS_WS_WORDS = {
     "upgrade", "upgrades", "upgraded", "outperform", "overweight", "buy", "bullish", "raises",
     "raised", "boost", "boosts", "beat", "strong", "reiterate", "reiterates", "upside",
-    "catalyst", "tailwind", "top pick",
+    "catalyst", "tailwind",
 }
+_POS_WS_PHRASES = ("top pick", "strong buy", "price target raised")
 _NEG_WS_WORDS = {
     "downgrade", "downgrades", "downgraded", "underperform", "underweight", "sell", "bearish",
     "cuts", "cut", "lowered", "lowers", "miss", "misses", "headwind", "overvalued", "warning",
     "caution", "risk",
 }
+_NEG_WS_PHRASES = ("price target cut", "strong sell")
+_NEGATION_WORDS = {"no", "not", "never", "neither", "without", "hardly", "barely"}
 _WORD_RE = re.compile(r"[a-z]+")
 
 
@@ -60,7 +65,9 @@ class _GeminiFavorabilitySummary(BaseModel):
     explanation: str = Field(description="One to two sentence plain-English explanation of the overall favorability percentage.")
 
 
-def _get_yahoo_crumb(timeout: float = 8.0) -> str | None:
+def _get_yahoo_crumb(timeout: float = 8.0, force_refresh: bool = False) -> str | None:
+    if force_refresh:
+        _CRUMB_LOCAL.crumb = None
     cached: str | None = getattr(_CRUMB_LOCAL, "crumb", None)
     if cached:
         return cached
@@ -78,17 +85,22 @@ def _get_yahoo_crumb(timeout: float = 8.0) -> str | None:
 def fetch_wallstreet_consensus(ticker: str, timeout: float = 10.0) -> _AnalystSnapshot:
     """Fetch Wall Street analyst recommendation counts and mean price target from Yahoo Finance."""
     sess = _get_yahoo_session()
-    crumb = _get_yahoo_crumb(timeout=min(timeout, 6.0))
-    if not crumb:
-        return _AnalystSnapshot("", None, 0, None)
-
-    url = (
-        f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{ticker.upper()}"
-        f"?modules=recommendationTrend,financialData&crumb={crumb}"
-    )
     try:
-        resp = sess.get(url, timeout=timeout)
-        if resp.status_code != 200:
+        resp = None
+        for attempt in range(2):
+            crumb = _get_yahoo_crumb(timeout=min(timeout, 6.0), force_refresh=(attempt > 0))
+            if not crumb:
+                return _AnalystSnapshot("", None, 0, None)
+            url = (
+                f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{ticker.upper()}"
+                f"?modules=recommendationTrend,financialData&crumb={crumb}"
+            )
+            resp = sess.get(url, timeout=timeout)
+            if resp.status_code in (401, 403) and attempt == 0:
+                _CRUMB_LOCAL.crumb = None
+                continue
+            break
+        if resp is None or resp.status_code != 200:
             return _AnalystSnapshot("", None, 0, None)
         res = (resp.json().get("quoteSummary", {}).get("result") or [None])[0]
         if not res:
@@ -153,8 +165,10 @@ def _score_items(
     items: list[RawItem],
     pos_words: set[str],
     neg_words: set[str],
+    pos_phrases: tuple[str, ...] = (),
+    neg_phrases: tuple[str, ...] = (),
 ) -> tuple[float | None, int, int]:
-    """Return (score_0_to_100, pos_hits, neg_hits) weighted by engagement."""
+    """Return (score_0_to_100, pos_hits, neg_hits) weighted by engagement with negation handling."""
     if not items:
         return None, 0, 0
 
@@ -166,8 +180,20 @@ def _score_items(
     for item in items:
         text = f"{item.title} {item.snippet}".lower()
         tokens = _WORD_RE.findall(text)
-        p_hits = sum(1 for tok in tokens if tok in pos_words)
-        n_hits = sum(1 for tok in tokens if tok in neg_words)
+        p_hits = sum(1 for p in pos_phrases if p in text)
+        n_hits = sum(1 for p in neg_phrases if p in text)
+        for idx, tok in enumerate(tokens):
+            negated = any(tokens[j] in _NEGATION_WORDS for j in range(max(0, idx - 2), idx))
+            if tok in pos_words:
+                if negated:
+                    n_hits += 1
+                else:
+                    p_hits += 1
+            elif tok in neg_words:
+                if negated:
+                    p_hits += 1
+                else:
+                    n_hits += 1
         pos_count += p_hits
         neg_count += n_hits
 
@@ -191,64 +217,68 @@ def _gather_sentiment_evidence(
     company_name: str,
     product_name: str,
     existing_sources: list[RawItem],
+    raw_pool: list[RawItem] | None = None,
     timeout: float = 10.0,
 ) -> tuple[list[RawItem], list[RawItem], _AnalystSnapshot]:
-    """Collect public reactions/reviews and Wall Street commentary in parallel."""
+    """Collect public reactions/reviews and Wall Street commentary with bounded concurrency."""
     short_co = company_name.split(",")[0].split(" Inc")[0].split(" Corp")[0].strip()
     prod_hint = product_name if len(product_name) <= 45 else " ".join(product_name.split()[:5])
     pub_query = f"{short_co} {prod_hint} review OR reviews OR reaction".strip()
     ws_query = f"{ticker} OR {short_co} analyst rating OR upgrade OR price target".strip()
 
+    prod_tokens = [
+        tok
+        for tok in _WORD_RE.findall(prod_hint.lower())
+        if len(tok) >= 4 and tok not in {"launch", "update", "release", "upcoming", "product", "platform"}
+    ]
+
     public_items: list[RawItem] = list(existing_sources)
+    if raw_pool:
+        co_tok = short_co.lower()
+        for it in raw_pool:
+            low = f"{it.title} {it.snippet}".lower()
+            if (prod_tokens and any(t in low for t in prod_tokens)) or (len(co_tok) >= 3 and co_tok in low):
+                public_items.append(it)
+    public_items = _dedupe_items(public_items)
+
     ws_items: list[RawItem] = []
     analyst_snap = _AnalystSnapshot("", None, 0, None)
+    need_extra_public = len(public_items) < 3
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         f_analyst = pool.submit(fetch_wallstreet_consensus, ticker, timeout)
-        f_reddit = pool.submit(fetch_reddit_search, pub_query, timeout, 10)
-        f_hn = pool.submit(fetch_hacker_news, prod_hint, timeout, 8)
-        f_bsky = pool.submit(fetch_bluesky_search, prod_hint, timeout, 8)
         f_ws_news = pool.submit(search_google_news_rss, ws_query, timeout, 10)
-        f_ddg_rev = pool.submit(search_duckduckgo, f"{short_co} {prod_hint} review", timeout, 6)
+        pub_futs = []
+        if need_extra_public:
+            pub_futs.append(pool.submit(fetch_reddit_search, pub_query, timeout, 10))
+            pub_futs.append(pool.submit(fetch_hacker_news, prod_hint, timeout, 8))
+            pub_futs.append(pool.submit(fetch_bluesky_search, prod_hint, timeout, 8))
+            pub_futs.append(pool.submit(search_duckduckgo, f"{short_co} {prod_hint} review", timeout, 6))
 
-        for fut, target in (
-            (f_reddit, public_items),
-            (f_hn, public_items),
-            (f_bsky, public_items),
-            (f_ddg_rev, public_items),
-            (f_ws_news, ws_items),
-        ):
+        for fut in pub_futs:
             try:
-                target.extend(fut.result())
+                public_items.extend(fut.result())
             except Exception:
                 pass
+        try:
+            ws_items.extend(f_ws_news.result())
+        except Exception:
+            pass
         try:
             analyst_snap = f_analyst.result()
         except Exception:
             pass
 
-    # Prefer public items that actually reference the product/catalyst when available
-    prod_tokens = [tok for tok in _WORD_RE.findall(prod_hint.lower()) if len(tok) >= 4 and tok not in {"launch", "update", "release", "upcoming", "product", "platform"}]
     if prod_tokens:
         focused = [
-            it for it in public_items
+            it
+            for it in public_items
             if any(tok in f"{it.title} {it.snippet}".lower() for tok in prod_tokens)
         ]
         if focused:
             public_items = focused
 
-    # Deduplicate by normalized URL
-    def _dedupe(items: list[RawItem]) -> list[RawItem]:
-        seen: set[str] = set()
-        out: list[RawItem] = []
-        for it in items:
-            key = it.url.split("?")[0].rstrip("/").lower()
-            if key not in seen:
-                seen.add(key)
-                out.append(it)
-        return out
-
-    return _dedupe(public_items), _dedupe(ws_items), analyst_snap
+    return _dedupe_items(public_items), _dedupe_items(ws_items), analyst_snap
 
 
 def _gemini_summarize_favorability(
@@ -264,42 +294,35 @@ def _gemini_summarize_favorability(
     gemini_api_key: str,
 ) -> _GeminiFavorabilitySummary | None:
     """Use Gemini 4 Hydrogen to summarize public + Wall Street explanations."""
+    pub_bullets = "\n".join(
+        f"- [{it.source_name}, eng={it.engagement}] {it.title}: {it.snippet[:180]}"
+        for it in public_items[:6]
+    ) or "- No public comments found."
+    ws_bullets = "\n".join(
+        f"- [{it.source_name}] {it.title}: {it.snippet[:180]}"
+        for it in ws_items[:5]
+    ) or "- No recent analyst headlines found."
+
+    prompt = (
+        f"Product/Catalyst: {product_name} by {company_name} ({ticker}).\n"
+        f"Computed Scores (user-only determiner): Overall Favorability {overall_pct:.1f}% "
+        f"(Public {public_pct:.1f}%, Wall Street {ws_pct:.1f}%).\n"
+        f"Wall Street Consensus Data: {analyst_label or 'Unavailable'}.\n\n"
+        f"Public Reviews/Comments:\n{pub_bullets}\n\n"
+        f"Wall Street Headlines:\n{ws_bullets}\n\n"
+        "Write concise, factual plain-English summaries strictly grounded in the evidence above."
+    )
+    text = call_gemini_interaction(
+        prompt,
+        gemini_api_key=gemini_api_key,
+        response_schema=_GeminiFavorabilitySummary.model_json_schema(),
+    )
+    if not text:
+        return None
     try:
-        from google import genai
-
-        client = genai.Client(api_key=gemini_api_key)
-        pub_bullets = "\n".join(
-            f"- [{it.source_name}, eng={it.engagement}] {it.title}: {it.snippet[:180]}"
-            for it in public_items[:6]
-        ) or "- No public comments found."
-        ws_bullets = "\n".join(
-            f"- [{it.source_name}] {it.title}: {it.snippet[:180]}"
-            for it in ws_items[:5]
-        ) or "- No recent analyst headlines found."
-
-        prompt = (
-            f"Product/Catalyst: {product_name} by {company_name} ({ticker}).\n"
-            f"Computed Scores (user-only determiner): Overall Favorability {overall_pct:.1f}% "
-            f"(Public {public_pct:.1f}%, Wall Street {ws_pct:.1f}%).\n"
-            f"Wall Street Consensus Data: {analyst_label or 'Unavailable'}.\n\n"
-            f"Public Reviews/Comments:\n{pub_bullets}\n\n"
-            f"Wall Street Headlines:\n{ws_bullets}\n\n"
-            "Write concise, factual plain-English summaries strictly grounded in the evidence above."
-        )
-        interaction = client.interactions.create(
-            model="gemini-4-hydrogen",
-            input=prompt,
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": _GeminiFavorabilitySummary.model_json_schema(),
-            },
-        )
-        if interaction.output_text:
-            return _GeminiFavorabilitySummary.model_validate_json(interaction.output_text)
+        return _GeminiFavorabilitySummary.model_validate_json(text)
     except Exception:
         return None
-    return None
 
 
 def analyze_product_favorability(
@@ -307,6 +330,7 @@ def analyze_product_favorability(
     company_name: str,
     product_name: str,
     existing_sources: list[RawItem] | None = None,
+    raw_pool: list[RawItem] | None = None,
     gemini_api_key: str | None = None,
     timeout: float = 10.0,
 ) -> ProductFavorability:
@@ -320,11 +344,18 @@ def analyze_product_favorability(
         company_name=company_name,
         product_name=product_name,
         existing_sources=existing_sources or [],
+        raw_pool=raw_pool,
         timeout=timeout,
     )
 
     pub_score, pub_pos, pub_neg = _score_items(public_items, _POS_PUBLIC_WORDS, _NEG_PUBLIC_WORDS)
-    ws_news_score, ws_pos, ws_neg = _score_items(ws_items, _POS_WS_WORDS, _NEG_WS_WORDS)
+    ws_news_score, ws_pos, ws_neg = _score_items(
+        ws_items,
+        _POS_WS_WORDS,
+        _NEG_WS_WORDS,
+        pos_phrases=_POS_WS_PHRASES,
+        neg_phrases=_NEG_WS_PHRASES,
+    )
 
     public_pct = pub_score if pub_score is not None else 50.0
     if analyst.score_pct is not None and ws_news_score is not None:
