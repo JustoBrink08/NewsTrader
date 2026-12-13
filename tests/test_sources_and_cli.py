@@ -182,6 +182,20 @@ class TestSourcesAndCli(unittest.TestCase):
         # Even though NVDA ranked higher by engagement and max_results=1, AAPL survives after NVDA is filtered
         self.assertEqual([r.candidate.ticker for r in results], ["AAPL"])
 
+        # Transient market-data failures (snap is None) should not crowd out valid setups within max_results
+        with (
+            patch("newstrader.pipeline.collect_all_sources", return_value=([high_beta_item, normal_item], {"blog": 2})),
+            patch(
+                "newstrader.pipeline.fetch_market_snapshot",
+                side_effect=lambda t, **kw: None if t == "NVDA" else snap_ok,
+            ),
+            patch("newstrader.pipeline.analyze_product_favorability", return_value=mock_fav),
+        ):
+            cfg = Settings(gemini_api_key=None, min_confidence=0.45, max_results=1, max_atr_pct=0.04)
+            results_no_nvda, _, _ = run_scan(settings=cfg, now_local=now)
+        self.assertEqual([r.candidate.ticker for r in results_no_nvda], ["AAPL"])
+        self.assertIsNotNone(results_no_nvda[0].trade_setup)
+
         # Offline collect_all_sources test with mocked fetchers
         with (
             patch("newstrader.sources.collector.get_configured_feeds", return_value=[{"name": "F1", "url": "https://x.test/rss", "category": "blog"}]),

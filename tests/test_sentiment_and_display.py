@@ -1,13 +1,18 @@
 """Tests for decoupled product favorability scoring and strategy step display."""
 
+import json
+import sys
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 
+from newstrader.analyzer.explainer import call_gemini_interaction
 from newstrader.analyzer.sentiment import (
     _POS_WS_PHRASES,
     _POS_WS_WORDS,
     _NEG_WS_WORDS,
     _AnalystSnapshot,
+    _gather_sentiment_evidence,
     _score_items,
     analyze_product_favorability,
     fetch_wallstreet_consensus,
@@ -165,6 +170,128 @@ class TestSentimentAndDisplay(unittest.TestCase):
         self.assertIsNotNone(snap.score_pct)
         assert snap.score_pct is not None
         self.assertGreater(snap.score_pct, 80.0)
+
+    def test_raw_pool_unrelated_company_news_still_fetches_product_reviews(self) -> None:
+        launch_src = RawItem(
+            title="Meta launches Orion Glasses tomorrow",
+            snippet="Available tomorrow morning.",
+            url="https://example.com/orion-launch",
+            source_name="PR Newswire",
+            platform="company_news",
+        )
+        raw_pool = [
+            launch_src,
+            RawItem(
+                title="Meta quarterly ad revenue note",
+                snippet="General company update unrelated to hardware.",
+                url="https://example.com/meta-ad",
+                source_name="News",
+                platform="article",
+            ),
+            RawItem(
+                title="Open metadata schema standard released",
+                snippet="Contains metadata substring, not the company.",
+                url="https://example.com/metadata",
+                source_name="Blog",
+                platform="blog",
+            ),
+            RawItem(
+                title="Meta faces EU privacy inquiry",
+                snippet="Regulatory story.",
+                url="https://example.com/meta-eu",
+                source_name="News",
+                platform="article",
+            ),
+        ]
+        reddit_review = RawItem(
+            title="Hands-on Orion Glasses review: bright display and solid comfort",
+            snippet="Impressive optical clarity.",
+            url="https://reddit.com/r/gadgets/orion",
+            source_name="Reddit",
+            platform="social",
+            engagement=150,
+        )
+        with (
+            patch("newstrader.analyzer.sentiment.fetch_wallstreet_consensus", return_value=_AnalystSnapshot("", None, 0, None)),
+            patch("newstrader.analyzer.sentiment.search_google_news_rss", return_value=[]),
+            patch("newstrader.analyzer.sentiment.fetch_reddit_search", return_value=[reddit_review]) as mock_reddit,
+            patch("newstrader.analyzer.sentiment.fetch_hacker_news", return_value=[]),
+            patch("newstrader.analyzer.sentiment.fetch_bluesky_search", return_value=[]),
+            patch("newstrader.analyzer.sentiment.search_duckduckgo", return_value=[]),
+        ):
+            pub_items, _, _ = _gather_sentiment_evidence(
+                ticker="META",
+                company_name="Meta Platforms, Inc.",
+                product_name="Orion Glasses",
+                existing_sources=[launch_src],
+                raw_pool=raw_pool,
+            )
+
+        mock_reddit.assert_called_once()
+        urls = {it.url for it in pub_items}
+        self.assertIn("https://reddit.com/r/gadgets/orion", urls)
+        self.assertNotIn("https://example.com/metadata", urls)
+
+    def test_gemini_interaction_payload_and_favorability_summary(self) -> None:
+        mock_client = MagicMock()
+        mock_client.interactions.create.return_value = types.SimpleNamespace(
+            output_text=json.dumps(
+                {
+                    "public_summary": "Users praise battery life.",
+                    "wallstreet_summary": "Analysts remain bullish.",
+                    "explanation": "Strong combined outlook.",
+                }
+            )
+        )
+        fake_genai = types.ModuleType("google.genai")
+        fake_genai.Client = MagicMock(return_value=mock_client)
+        fake_google = types.ModuleType("google")
+        fake_google.genai = fake_genai
+
+        with (
+            patch.dict(sys.modules, {"google": fake_google, "google.genai": fake_genai}),
+            patch(
+                "newstrader.analyzer.sentiment._gather_sentiment_evidence",
+                return_value=([], [], _AnalystSnapshot("Buy", 75.0, 12, 15.0)),
+            ),
+        ):
+            raw_txt = call_gemini_interaction("Summarize", gemini_api_key="fake-key", response_schema={"type": "object"})
+            fav = analyze_product_favorability("AAPL", "Apple Inc.", "AirTag 2", gemini_api_key="fake-key")
+
+        self.assertIsNotNone(raw_txt)
+        call_kw = mock_client.interactions.create.call_args.kwargs
+        self.assertEqual(call_kw["model"], "gemini-4-hydrogen")
+        self.assertEqual(call_kw["response_format"]["mime_type"], "application/json")
+        self.assertEqual(fav.public_summary, "Users praise battery life.")
+        self.assertEqual(fav.wallstreet_summary, "Analysts remain bullish.")
+        self.assertEqual(fav.explanation, "Strong combined outlook.")
+
+    def test_render_alerts_high_beta_keeps_steps_and_blind_open_uses_relative_points(self) -> None:
+        snap = _make_synthetic_snapshot(ref_price=120.0)
+        snap.ticker = "NVDA"
+        snap.daily_df["high"] = snap.daily_df["open"] * 1.05
+        snap.daily_df["low"] = snap.daily_df["open"] * 0.95
+
+        rec_hb = optimize_tp_sl(snap, catalyst_confidence=0.8, require_open_confirmation=True, max_atr_pct=0.04)
+        cand = LaunchCandidate(
+            ticker="NVDA",
+            company_name="Nvidia",
+            product_name="Blackwell GPU",
+            explanation="Launches tomorrow.",
+            launch_window="Tomorrow",
+            confidence=0.8,
+            buzz_score=5.0,
+            platforms=["blog"],
+        )
+        rendered_hb = render_alerts([AlertResult(candidate=cand, trade_setup=rec_hb)])
+        self.assertIn("[!] High-Beta Guardrail:", rendered_hb)
+        self.assertIn("1. Pre-Open Gap Check", rendered_hb)
+        self.assertIn("4. 2-Hour Time-Stop", rendered_hb)
+
+        rec_blind = optimize_tp_sl(snap, catalyst_confidence=0.8, require_open_confirmation=False, max_atr_pct=0.04)
+        rendered_blind = render_alerts([AlertResult(candidate=cand, trade_setup=rec_blind)])
+        self.assertIn("from 9:30 fill", rendered_blind)
+        self.assertNotIn(f"(${rec_blind.tp_price:.2f})", rendered_blind)
 
 
 if __name__ == "__main__":

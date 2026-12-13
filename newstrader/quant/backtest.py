@@ -2,24 +2,19 @@
 
 from __future__ import annotations
 
-import concurrent.futures
-import time
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from newstrader.analyzer.ticker_mapper import KNOWN_ENTITIES
-from newstrader.quant.market_data import (
-    MarketSnapshot,
-    _chart_to_dataframe,
-    _fetch_yahoo_chart,
-    fetch_market_snapshot,
-)
+from newstrader.quant.market_data import MarketSnapshot
 from newstrader.quant.optimizer import (
     SLIPPAGE_ROUND_TRIP_PCT,
+    _atr_fallback_tp_sl,
     _build_day_sessions,
     _compute_daily_metrics,
+    _grid_config,
     _simulate_grid,
     _to_ny_series,
     optimize_tp_sl,
@@ -53,8 +48,9 @@ def evaluate_current_intraday(
     both_tp_first = 0
     skipped_high_beta = 0
 
-    active_wp_threshold = 52.0 if tight_tp_mode else 50.0
-    active_ev_threshold = 0.02 if tight_tp_mode else 0.0
+    grid_cfg = _grid_config(tight_tp_mode)
+    active_wp_threshold = grid_cfg.active_wp_floor * 100.0
+    active_ev_threshold = grid_cfg.active_ev_floor * 100.0
     gap_min = min_gap_pct if require_open_confirmation else None
     gap_max = max_gap_pct if require_open_confirmation else None
 
@@ -236,20 +232,13 @@ def backtest_25y_daily_walk_forward(
     `[min_gap_pct, max_gap_pct]` gap filter) while reporting both conservative SL-first
     and 5m-calibrated win rates.
     """
-    if tight_tp_mode:
-        base_tp = np.array([0.0025, 0.0035, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.016, 0.020]) * 0.80
-        base_sl = np.array([0.0025, 0.0035, 0.005, 0.007, 0.0095, 0.0125, 0.016, 0.020])
-        min_rr_ratio = 0.55
-        min_wp = 0.52
-        wp_weight = 1.1
-        active_ev_floor = 0.0002
-    else:
-        base_tp = np.array([0.004, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
-        base_sl = np.array([0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
-        min_rr_ratio = 0.75
-        min_wp = 0.46
-        wp_weight = 0.6
-        active_ev_floor = 0.0
+    grid_cfg = _grid_config(tight_tp_mode)
+    base_tp = grid_cfg.base_tp
+    base_sl = grid_cfg.base_sl
+    min_rr_ratio = grid_cfg.min_rr_ratio
+    min_wp = grid_cfg.min_win_prob
+    wp_weight = grid_cfg.win_weight
+    active_ev_floor = grid_cfg.active_ev_floor
 
     wf_cols: dict[str, list[np.ndarray]] = {
         "year": [],
@@ -343,9 +332,7 @@ def backtest_25y_daily_walk_forward(
                             best_active = wp >= min_wp and ev > active_ev_floor
 
             if best_pair is None:
-                tp_f = float(np.clip(ap * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03))
-                sl_f = float(np.clip(tp_f * 0.65, 0.003, 0.02))
-                tp_p, sl_p = tp_f, sl_f
+                tp_p, sl_p = _atr_fallback_tp_sl(ap, catalyst_confidence)
                 best_active = False
             else:
                 tp_p, sl_p = best_pair
@@ -492,37 +479,4 @@ def backtest_25y_daily_walk_forward(
         },
         "annual": annual_rows,
         "per_ticker": ticker_summaries,
-    }
-
-
-def run_full_backtest(max_workers: int = 8, timeout: float = 15.0) -> dict[str, Any]:
-    """Fetch 25-year daily + current 60d 5m snapshots for all NewsTrader tickers and backtest."""
-    tickers = get_universe_tickers()
-    snapshots: dict[str, MarketSnapshot] = {}
-    daily_25y: dict[str, pd.DataFrame] = {}
-
-    def _fetch_one(ticker: str) -> tuple[str, MarketSnapshot | None, pd.DataFrame]:
-        snap = fetch_market_snapshot(ticker, timeout=timeout)
-        raw_25 = _fetch_yahoo_chart(ticker, interval="1d", range_str="25y", timeout=timeout)
-        df_25 = _chart_to_dataframe(raw_25) if raw_25 else pd.DataFrame()
-        return ticker, snap, df_25
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-        for ticker, snap, df_25 in pool.map(_fetch_one, tickers):
-            if snap is None:
-                time.sleep(0.25)
-                snap = fetch_market_snapshot(ticker, timeout=timeout)
-            if snap is not None:
-                snapshots[ticker] = snap
-            if not df_25.empty:
-                daily_25y[ticker] = df_25
-
-    intraday_summary = evaluate_current_intraday(snapshots)
-    tp_first_prob = float(intraday_summary["tie_break_tp_first_prob"])
-    backtest_25y = backtest_25y_daily_walk_forward(daily_25y, tp_first_prob=tp_first_prob)
-
-    return {
-        "universe_size": len(tickers),
-        "current_intraday_60d": intraday_summary,
-        "backtest_25y": backtest_25y,
     }

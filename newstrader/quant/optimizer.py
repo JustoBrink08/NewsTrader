@@ -16,6 +16,49 @@ OPEN_WINDOW_HOURLY_BARS = 2  # First 2 x 1h bars = first 2 hours after market op
 HOURLY_PRIOR_WEIGHT = 0.02  # Multi-year 1h prior weight per session relative to 5m bars
 
 
+@dataclass(frozen=True)
+class _GridConfig:
+    base_tp: np.ndarray
+    base_sl: np.ndarray
+    min_rr_ratio: float
+    min_win_prob: float
+    win_weight: float
+    fallback_rr: float
+    active_ev_floor: float
+    active_wp_floor: float
+
+
+def _grid_config(tight_tp_mode: bool = True) -> _GridConfig:
+    if tight_tp_mode:
+        return _GridConfig(
+            base_tp=np.array([0.0025, 0.0035, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.016, 0.020]) * 0.80,
+            base_sl=np.array([0.0025, 0.0035, 0.005, 0.007, 0.0095, 0.0125, 0.016, 0.020]),
+            min_rr_ratio=0.55,
+            min_win_prob=0.52,
+            win_weight=1.1,
+            fallback_rr=0.50,
+            active_ev_floor=0.0002,
+            active_wp_floor=0.52,
+        )
+    return _GridConfig(
+        base_tp=np.array([0.003, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030]),
+        base_sl=np.array([0.002, 0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022]),
+        min_rr_ratio=0.75,
+        min_win_prob=0.46,
+        win_weight=0.6,
+        fallback_rr=0.85,
+        active_ev_floor=0.0,
+        active_wp_floor=0.50,
+    )
+
+
+def _atr_fallback_tp_sl(atr_pct: float, catalyst_confidence: float) -> tuple[float, float]:
+    """Return daily-ATR fallback (tp_pct, sl_pct) when intraday sessions are insufficient."""
+    tp_pct = float(np.clip(atr_pct * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03))
+    sl_pct = float(np.clip(tp_pct * 0.65, 0.003, 0.02))
+    return tp_pct, sl_pct
+
+
 @dataclass
 class _DaySession:
     opens: np.ndarray
@@ -222,20 +265,13 @@ def select_optimal_tp_sl_pair(
     if len(sessions) < 8:
         return None
 
-    if tight_tp_mode:
-        base_tp_grid = np.array([0.0025, 0.0035, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.016, 0.020]) * 0.80
-        base_sl_grid = np.array([0.0025, 0.0035, 0.005, 0.007, 0.0095, 0.0125, 0.016, 0.020])
-        min_rr_ratio = 0.55
-        min_win_prob = 0.52
-        win_weight = 1.1
-        fallback_rr = 0.50
-    else:
-        base_tp_grid = np.array([0.003, 0.0045, 0.006, 0.008, 0.010, 0.0125, 0.015, 0.019, 0.024, 0.030])
-        base_sl_grid = np.array([0.002, 0.003, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022])
-        min_rr_ratio = 0.75
-        min_win_prob = 0.46
-        win_weight = 0.6
-        fallback_rr = 0.85
+    cfg = _grid_config(tight_tp_mode)
+    base_tp_grid = cfg.base_tp
+    base_sl_grid = cfg.base_sl
+    min_rr_ratio = cfg.min_rr_ratio
+    min_win_prob = cfg.min_win_prob
+    win_weight = cfg.win_weight
+    fallback_rr = cfg.fallback_rr
 
     vol_scale = float(np.clip(atr_pct / 0.022, 0.55, 1.8))
     tp_candidates = np.unique(np.round(base_tp_grid * vol_scale, 5))
@@ -354,8 +390,7 @@ def optimize_tp_sl(
 
     if best_tuple is None:
         # Pure daily-ATR fallback if insufficient intraday sessions survived filters
-        tp_pct = float(np.clip(atr_pct * 0.45 * (1.0 + 0.25 * catalyst_confidence), 0.004, 0.03))
-        sl_pct = float(np.clip(tp_pct * 0.65, 0.003, 0.02))
+        tp_pct, sl_pct = _atr_fallback_tp_sl(atr_pct, catalyst_confidence)
         tp_pct_adj = float(np.clip(tp_pct * (1.0 + (pop_multiplier - 1.0) * 0.30 * catalyst_confidence), tp_pct, max(tp_pct, med_cat_pop * 0.85)))
         win_prob = 0.50
         ev = 0.0
@@ -375,8 +410,9 @@ def optimize_tp_sl(
     sl_price = round(max(0.01, ref_price - sl_points), 2)
 
     rr_ratio = round(tp_points / max(sl_points, 1e-6), 2)
-    active_ev_floor = 0.0002 if tight_tp_mode else 0.0
-    active_wp_floor = 0.52 if tight_tp_mode else 0.50
+    grid_cfg = _grid_config(tight_tp_mode)
+    active_ev_floor = grid_cfg.active_ev_floor
+    active_wp_floor = grid_cfg.active_wp_floor
     lev_budget = 0.15 if tight_tp_mode else 0.12
     lev_cap = 12.0 if tight_tp_mode else 10.0
 
