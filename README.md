@@ -15,6 +15,18 @@ Night-before product & platform launch scanner with a quantitative intraday Take
    - Simulates tight opening-window scalps across historical sessions (weighting high-volume/gap catalyst days higher) with a conservative tie-breaker and slippage deduction.
    - Outputs exact **TP points**, **SL points**, target prices, empirical win probability, risk:reward, and leverage/gap execution notes.
 
+## One-Time Setup
+
+From the repository folder, run:
+
+```bash
+./setup.sh
+```
+
+This creates an isolated `.venv`, installs dependencies, and registers the `newstrader` command so you can run it from **any folder** (including `~`).
+
+*(Prefer standard `pip` instead? Run `pip3 install -e .` from the repo folder so `newstrader` and `python3 -m newstrader` work from any directory.)*
+
 ## Run Options
 
 Choose one of two ways to run NewsTrader:
@@ -24,15 +36,15 @@ Choose one of two ways to run NewsTrader:
 Scans all platforms right when you enter the command, detects tomorrow's launches, calculates optimal TP/SL points, and displays the results:
 
 ```bash
-python3 -m newstrader scan
+newstrader scan
 ```
 
 ### 2. Set Up Nightly Notifications
 
-Keeps running in the background and automatically executes the full scan every night at your chosen time (24-hour `HH:MM`), displaying alerts and sending a macOS desktop notification:
+Keeps running and automatically executes the full scan every night at your chosen time (24-hour `HH:MM`), displaying alerts and sending a macOS desktop notification:
 
 ```bash
-python3 -m newstrader watch --time 20:00
+newstrader watch --time 20:00
 ```
 
 ## Optional Configuration
