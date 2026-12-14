@@ -30,6 +30,25 @@ NewsTrader v3 replaces wide speculative targets with **tight, high-probability s
 
 ---
 
+## Portfolio & Monte Carlo Simulation (`10,000` Paths)
+
+Using [`simulate_portfolio_monte_carlo`](newstrader/quant/backtest.py), we bootstrapped `10,000` simulated `100`-trade portfolios (`$10,000` starting capital, `0.04%` slippage included on every trade) directly from the **20 unseen out-of-sample S&P 500 v3 Active Signal trades** (`60.0%` win rate, `+0.152%` unlevered mean net return).
+
+<p align="center">
+  <img src="assets/portfolio_monte_carlo.png" alt="NewsTrader v3 Portfolio & 10,000-Path Monte Carlo Simulation" width="100%">
+</p>
+
+| Portfolio Mode (`100` Trades from `$10k`) | Avg Leverage | Median Ending Equity | 5th–95th Pct Range | Profit Probability | Chance to Double (`≥$20k`) | Median Max Drawdown |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Active Signals — Half-Kelly** | **`6.0×`** | **`$22,654` (`+126.5%`)** | **`$11,082 – $45,209`** | **`96.9%`** | **`61.9%`** | **`-23.1%`** |
+| **Active Signals — Max Suggested** | `12.0×` | `$42,618` (`+326.2%`) | `$10,087 – $169,147` | `95.2%` | `81.2%` | `-42.7%` |
+| **Active Signals — Unlevered** | `1.0×` | `$11,614` (`+16.1%`) | `$10,309 – $13,027` | `98.0%` | `0.0%` | `-4.1%` |
+| **All Qualifying S&P 500 (No Active Gate)** | `1.8×` | `$10,694` (`+6.9%`) | `$8,090 – $14,013` | `65.4%` | `0.0%` | `-13.6%` |
+
+> **Why Half-Kelly (`~6.0×`) + Active Gate stands out:** Dropping the Active Signal gate cuts median growth to `+6.9%` (`65.4%` profitable), whereas trading only Active Signals at Half-Kelly (`0.5×` suggested max leverage) delivers a **`96.9%` profit probability** while keeping median drawdown nearly half of full `12.0×` leverage.
+
+---
+
 ## How NewsTrader Works
 
 <p align="center">
@@ -80,7 +99,7 @@ NewsTrader v3 replaces wide speculative targets with **tight, high-probability s
 - **Zero-Lookahead Walk-Forward:** Both `evaluate_current_intraday` and `backtest_25y_daily_walk_forward` share the same grid/fallback rules (`_grid_config`, `_atr_fallback_tp_sl`), `max_atr_pct=0.040`, and `[-1.0%, +1.5%]` overnight gap limits. Each ticker enters after a `252`-trading-day warmup and re-optimizes every `20` trading days strictly on trailing data.
 - **Slippage & Tie-Breaker:** Every simulated trade deducts `0.04%` (`4 bps`) round-trip slippage. Because daily bars lack minute-level sequencing when both TP and SL fall inside `[Low, High]`, charts display the **5m-calibrated** win rate (`56.2%` Active Signals across `33,033` trades; `46.7%` across `181,832` qualifying trade-days) alongside the **worst-case SL-first bound** (`53.1%` / `43.3%`).
 - **Universe Coverage:** `74` of `76` mapped benchmark tickers had complete Yahoo daily/intraday data (`EA` and `ROKU` excluded for incomplete history), and `71` stocks had qualifying `< 4.0%` ATR & gap-filtered sessions in the 25-year walk-forward run.
-- **Reproduce All 4 Graphics:**
+- **Reproduce All 5 Graphics:**
   - Full live re-fetch + benchmark + PNG export: `python3 scripts/generate_backtest_graphics.py` (requires `matplotlib`)
   - Re-render all PNGs from saved JSON: `python3 scripts/generate_backtest_graphics.py --from-json assets/backtest_results.json`
 

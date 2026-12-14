@@ -38,7 +38,7 @@ def evaluate_current_intraday(
 ) -> dict[str, Any]:
     """Evaluate current 60d 5m optimizer metrics, OOS walk-forward, and tie-break calibration."""
     ticker_rows: list[dict[str, Any]] = []
-    oos_groups: dict[str, list[tuple[bool, bool, float]]] = {
+    oos_groups: dict[str, list[tuple[bool, bool, float, float]]] = {
         "all": [],
         "active": [],
         "caution": [],
@@ -169,7 +169,7 @@ def evaluate_current_intraday(
                         if sess.opens[0] <= 0:
                             continue
                         win_p, net_ret, _, _ = _simulate_grid([sess], tp_p, sl_p)
-                        outcome = (win_p > 0.5, net_ret > 0.0, net_ret)
+                        outcome = (win_p > 0.5, net_ret > 0.0, net_ret, float(train_rec.suggested_max_leverage))
                         oos_groups["all"].append(outcome)
                         oos_groups["active" if train_active else "caution"].append(outcome)
                         if sess.is_catalyst:
@@ -179,15 +179,24 @@ def evaluate_current_intraday(
     active_df = rec_df[rec_df["is_active_signal"]] if not rec_df.empty else rec_df
     caution_df = rec_df[~rec_df["is_active_signal"]] if not rec_df.empty else rec_df
 
-    def _summarize_oos(rows: list[tuple[bool, bool, float]]) -> dict[str, float | int]:
+    def _summarize_oos(rows: list[tuple[bool, bool, float, float]]) -> dict[str, Any]:
         if not rows:
-            return {"n": 0, "hit_tp_win_rate": 0.0, "pos_net_rate": 0.0, "mean_net_ret_pct": 0.0}
+            return {
+                "n": 0,
+                "hit_tp_win_rate": 0.0,
+                "pos_net_rate": 0.0,
+                "mean_net_ret_pct": 0.0,
+                "returns_pct": [],
+                "leverages": [],
+            }
         arr = np.asarray(rows, dtype=float)
         return {
             "n": len(rows),
             "hit_tp_win_rate": round(float(arr[:, 0].mean() * 100.0), 2),
             "pos_net_rate": round(float(arr[:, 1].mean() * 100.0), 2),
             "mean_net_ret_pct": round(float(arr[:, 2].mean() * 100.0), 4),
+            "returns_pct": [round(float(x * 100.0), 4) for x in arr[:, 2]],
+            "leverages": [round(float(x), 2) for x in arr[:, 3]],
         }
 
     tp_first_prob = (both_tp_first / both_total) if both_total > 0 else 0.5
@@ -479,4 +488,66 @@ def backtest_25y_daily_walk_forward(
         },
         "annual": annual_rows,
         "per_ticker": ticker_summaries,
+    }
+
+
+def simulate_portfolio_monte_carlo(
+    returns_pct: list[float] | np.ndarray,
+    leverages: list[float] | np.ndarray | None = None,
+    initial_capital: float = 10_000.0,
+    n_trades: int = 100,
+    n_paths: int = 10_000,
+    leverage_scale: float = 1.0,
+    fixed_leverage: float | None = None,
+    seed: int = 42,
+    sample_count: int = 40,
+) -> dict[str, Any]:
+    """Bootstrap portfolio equity paths from empirical OOS trade returns and leverage sizing."""
+    rets = np.asarray(returns_pct, dtype=float) / 100.0
+    if len(rets) == 0 or n_trades <= 0 or n_paths <= 0:
+        raise ValueError("Empirical trade returns, n_trades, and n_paths must be non-empty/positive.")
+
+    if fixed_leverage is not None:
+        eff_levs = np.full(len(rets), float(fixed_leverage), dtype=float)
+    elif leverages is not None and len(leverages) == len(rets):
+        eff_levs = np.maximum(1.0, np.asarray(leverages, dtype=float) * leverage_scale)
+    else:
+        eff_levs = np.full(len(rets), max(1.0, leverage_scale), dtype=float)
+
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(rets), size=(n_paths, n_trades))
+    step_mult = np.clip(1.0 + rets[idx] * eff_levs[idx], 0.0, None)
+
+    equity = np.empty((n_paths, n_trades + 1), dtype=float)
+    equity[:, 0] = initial_capital
+    equity[:, 1:] = initial_capital * np.cumprod(step_mult, axis=1)
+
+    terminal = equity[:, -1]
+    peaks = np.maximum.accumulate(equity, axis=1)
+    max_dd_pct = ((equity - peaks) / np.where(peaks > 0.0, peaks, 1.0)).min(axis=1) * 100.0
+
+    pcts = np.percentile(equity, [5, 25, 50, 75, 95], axis=0)
+    term_pcts = np.percentile(terminal, [5, 25, 50, 75, 95])
+    return {
+        "initial_capital": float(initial_capital),
+        "n_trades": int(n_trades),
+        "n_paths": int(n_paths),
+        "avg_leverage": round(float(eff_levs.mean()), 2),
+        "p5_curve": pcts[0],
+        "p25_curve": pcts[1],
+        "p50_curve": pcts[2],
+        "p75_curve": pcts[3],
+        "p95_curve": pcts[4],
+        "sample_paths": equity[: min(sample_count, n_paths)],
+        "terminal_values": terminal,
+        "terminal_p5": float(term_pcts[0]),
+        "terminal_p25": float(term_pcts[1]),
+        "terminal_p50": float(term_pcts[2]),
+        "terminal_p75": float(term_pcts[3]),
+        "terminal_p95": float(term_pcts[4]),
+        "terminal_mean": float(terminal.mean()),
+        "prob_profit_pct": float((terminal > initial_capital).mean() * 100.0),
+        "prob_double_pct": float((terminal >= initial_capital * 2.0).mean() * 100.0),
+        "median_max_drawdown_pct": float(np.median(max_dd_pct)),
+        "p95_max_drawdown_pct": float(np.percentile(max_dd_pct, 5)),
     }

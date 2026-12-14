@@ -10,6 +10,7 @@ from newstrader.quant.backtest import (
     backtest_25y_daily_walk_forward,
     evaluate_current_intraday,
     get_universe_tickers,
+    simulate_portfolio_monte_carlo,
 )
 from newstrader.quant.market_data import MarketSnapshot
 
@@ -109,6 +110,30 @@ class TestBacktest(unittest.TestCase):
         self.assertGreater(summary["universe_mean_win_prob"], 45.0)
         self.assertIn("oos_walk_forward", summary)
         self.assertGreater(summary["oos_walk_forward"]["all"]["n"], 0)
+        self.assertEqual(
+            len(summary["oos_walk_forward"]["all"]["returns_pct"]),
+            summary["oos_walk_forward"]["all"]["n"],
+        )
+        self.assertEqual(
+            len(summary["oos_walk_forward"]["all"]["leverages"]),
+            summary["oos_walk_forward"]["all"]["n"],
+        )
+
+    def test_simulate_portfolio_monte_carlo_outputs(self) -> None:
+        mc = simulate_portfolio_monte_carlo(
+            returns_pct=[0.7, -0.6, 0.8, 0.6, -0.5],
+            leverages=[12.0, 12.0, 12.0, 12.0, 12.0],
+            initial_capital=10_000.0,
+            n_trades=50,
+            n_paths=500,
+            leverage_scale=0.5,
+        )
+        self.assertEqual(mc["avg_leverage"], 6.0)
+        self.assertEqual(len(mc["p50_curve"]), 51)
+        self.assertLessEqual(mc["terminal_p5"], mc["terminal_p50"])
+        self.assertLessEqual(mc["terminal_p50"], mc["terminal_p95"])
+        self.assertGreater(mc["prob_profit_pct"], 50.0)
+        self.assertLess(mc["median_max_drawdown_pct"], 0.0)
 
     def test_backtest_25y_daily_walk_forward_structure(self) -> None:
         daily_df = _make_synthetic_daily_history(days=360)
