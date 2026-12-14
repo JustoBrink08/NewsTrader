@@ -27,6 +27,7 @@ from newstrader.quant.backtest import (
     backtest_25y_daily_walk_forward,
     evaluate_current_intraday,
     get_universe_tickers,
+    simulate_portfolio_monte_carlo,
 )
 from newstrader.quant.market_data import (
     MarketSnapshot,
@@ -743,6 +744,219 @@ def render_trading_playbook(out_path: Path) -> None:
     plt.close(fig)
 
 
+def render_portfolio_monte_carlo(data: dict, out_path: Path) -> None:
+    """Render a portfolio & 10,000-path Monte Carlo simulation built from v3 OOS backtest trades."""
+    _setup_style()
+    sp = data.get("sp500_v3_60d", data["current_intraday_60d"])
+    oos_act = sp["oos_walk_forward"]["active"]
+    oos_all = sp["oos_walk_forward"]["all"]
+
+    act_rets = oos_act.get("returns_pct") or []
+    act_levs = oos_act.get("leverages") or []
+    if not act_rets:
+        raise ValueError("Missing OOS trade returns in JSON; re-run without --from-json to populate.")
+
+    all_rets = oos_all.get("returns_pct") or act_rets
+    all_levs = oos_all.get("leverages") or act_levs
+
+    n_trades = 100
+    n_paths = 10_000
+    start_cap = 10_000.0
+    mc_half = simulate_portfolio_monte_carlo(
+        act_rets, act_levs, initial_capital=start_cap, n_trades=n_trades, n_paths=n_paths, leverage_scale=0.5
+    )
+    mc_full = simulate_portfolio_monte_carlo(
+        act_rets, act_levs, initial_capital=start_cap, n_trades=n_trades, n_paths=n_paths, leverage_scale=1.0
+    )
+    mc_1x = simulate_portfolio_monte_carlo(
+        act_rets, act_levs, initial_capital=start_cap, n_trades=n_trades, n_paths=n_paths, fixed_leverage=1.0
+    )
+    mc_all = simulate_portfolio_monte_carlo(
+        all_rets, all_levs, initial_capital=start_cap, n_trades=n_trades, n_paths=n_paths, leverage_scale=0.5
+    )
+
+    fig = plt.figure(figsize=(14.5, 8.8), dpi=220)
+
+    fig.text(
+        0.04,
+        0.945,
+        f"NewsTrader v3  |  Portfolio & Monte Carlo Simulation ({n_paths:,} Paths)",
+        fontsize=20,
+        fontweight="bold",
+        color=TEXT_PRIMARY,
+    )
+    fig.text(
+        0.04,
+        0.910,
+        (
+            f"Bootstrapped from {oos_act['n']} unseen S&P 500 v3 Active OOS trades "
+            f"({oos_act['hit_tp_win_rate']:.1f}% WP, +{oos_act['mean_net_ret_pct']:.3f}% avg EV)  •  "
+            f"${start_cap:,.0f} start over {n_trades} trades"
+        ),
+        fontsize=10.6,
+        color=TEXT_MUTED,
+    )
+
+    card_y = 0.735
+    card_h = 0.145
+    card_w = 0.292
+    gap = 0.022
+    x0 = 0.04
+
+    _draw_kpi_card(
+        fig,
+        x0,
+        card_y,
+        card_w,
+        card_h,
+        f"HALF-KELLY ({mc_half['avg_leverage']:.1f}× AVG LEV) MEDIAN",
+        f"${mc_half['terminal_p50']:,.0f}",
+        (
+            f"+{(mc_half['terminal_p50'] / start_cap - 1) * 100:.0f}%  •  "
+            f"{mc_half['prob_profit_pct']:.1f}% profitable  •  {mc_half['median_max_drawdown_pct']:.1f}% med DD"
+        ),
+        GREEN,
+    )
+    _draw_kpi_card(
+        fig,
+        x0 + (card_w + gap),
+        card_y,
+        card_w,
+        card_h,
+        f"MAX SUGGESTED ({mc_full['avg_leverage']:.1f}× LEV) MEDIAN",
+        f"${mc_full['terminal_p50']:,.0f}",
+        (
+            f"+{(mc_full['terminal_p50'] / start_cap - 1) * 100:.0f}%  •  "
+            f"{mc_full['prob_profit_pct']:.1f}% profitable  •  {mc_full['median_max_drawdown_pct']:.1f}% med DD"
+        ),
+        AMBER,
+    )
+    _draw_kpi_card(
+        fig,
+        x0 + 2 * (card_w + gap),
+        card_y,
+        card_w,
+        card_h,
+        "UNLEVERED (1.0×) MEDIAN",
+        f"${mc_1x['terminal_p50']:,.0f}",
+        (
+            f"+{(mc_1x['terminal_p50'] / start_cap - 1) * 100:.1f}%  •  "
+            f"{mc_1x['prob_profit_pct']:.1f}% profitable  •  {mc_1x['median_max_drawdown_pct']:.1f}% med DD"
+        ),
+        CYAN,
+    )
+
+    # Left Main Panel: Monte Carlo Equity Fan
+    ax_fan = fig.add_axes([0.065, 0.105, 0.495, 0.555])
+    xs = np.arange(n_trades + 1)
+
+    for path in mc_half["sample_paths"]:
+        ax_fan.plot(xs, path, color=GREEN, alpha=0.11, linewidth=0.8)
+
+    ax_fan.fill_between(
+        xs, mc_half["p5_curve"], mc_half["p95_curve"], color=GREEN, alpha=0.13, label="Half-Kelly 5th–95th Pct"
+    )
+    ax_fan.fill_between(
+        xs, mc_half["p25_curve"], mc_half["p75_curve"], color=GREEN, alpha=0.25, label="Half-Kelly 25th–75th Pct"
+    )
+    ax_fan.plot(xs, mc_half["p50_curve"], color=GREEN, linewidth=2.8, label=f"Half-Kelly Median (${mc_half['terminal_p50']:,.0f})")
+    ax_fan.plot(
+        xs,
+        mc_full["p50_curve"],
+        color=AMBER,
+        linewidth=2.1,
+        linestyle="--",
+        label=f"Max Lev 12.0× Median (${mc_full['terminal_p50']:,.0f})",
+    )
+    ax_fan.plot(
+        xs,
+        mc_1x["p50_curve"],
+        color=CYAN,
+        linewidth=2.0,
+        linestyle="--",
+        label=f"Unlevered 1.0× Median (${mc_1x['terminal_p50']:,.0f})",
+    )
+    ax_fan.axhline(start_cap, color=TEXT_MUTED, linestyle=":", linewidth=1.2, alpha=0.85)
+    ax_fan.text(98, start_cap * 0.87, "$10k Start", fontsize=8.8, color=TEXT_MUTED, ha="right")
+
+    ymax = max(float(mc_half["p95_curve"].max()), float(mc_full["p50_curve"].max())) * 1.12
+    ax_fan.set_xlim(0, n_trades)
+    ax_fan.set_ylim(min(start_cap * 0.72, float(mc_half["p5_curve"].min()) * 0.72), ymax)
+    ax_fan.yaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
+    ax_fan.set_xlabel("Executed Active Signal Trades", fontsize=10.5)
+    ax_fan.set_ylabel("Portfolio Equity ($)", fontsize=10.5)
+    ax_fan.set_title("Monte Carlo Equity Paths ($10,000 Starting Capital)", fontsize=13.2, fontweight="bold", pad=12, loc="left")
+    ax_fan.grid(True, alpha=0.55)
+    ax_fan.spines["top"].set_visible(False)
+    ax_fan.spines["right"].set_visible(False)
+    ax_fan.legend(loc="upper left", frameon=True, facecolor=BG_CARD_ALT, edgecolor=BORDER, fontsize=8.8)
+
+    # Top Right Panel: Terminal Wealth Distribution (Half-Kelly 6.0x)
+    ax_hist = fig.add_axes([0.625, 0.420, 0.340, 0.240])
+    term = mc_half["terminal_values"]
+    cap_99 = float(np.percentile(term, 98.5))
+    clipped = term[term <= cap_99]
+    ax_hist.hist(clipped, bins=32, color=GREEN, alpha=0.80, edgecolor=BG_CANVAS, linewidth=0.6)
+    ax_hist.axvline(start_cap, color=RED, linestyle="--", linewidth=1.4, label=f"$10k Break-Even")
+    ax_hist.axvline(mc_half["terminal_p50"], color=TEXT_PRIMARY, linestyle="-", linewidth=1.8, label=f"Median ${mc_half['terminal_p50']:,.0f}")
+    ax_hist.xaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
+    ax_hist.set_ylabel("Paths", fontsize=9.5)
+    ax_hist.set_title("Ending Value Distribution (Half-Kelly 6.0×)", fontsize=11.5, fontweight="bold", pad=10, loc="left")
+    ax_hist.grid(True, axis="y", alpha=0.50)
+    ax_hist.spines["top"].set_visible(False)
+    ax_hist.spines["right"].set_visible(False)
+    ax_hist.legend(loc="upper right", frameon=True, facecolor=BG_CARD_ALT, edgecolor=BORDER, fontsize=8.4)
+
+    # Bottom Right Panel: Strategy Mode Comparison (Median Ending Equity)
+    ax_cmp = fig.add_axes([0.695, 0.105, 0.270, 0.225])
+    modes = [
+        ("Active Max (12×)", mc_full, AMBER),
+        ("Active Half (6×)", mc_half, GREEN),
+        ("Active 1.0×", mc_1x, CYAN),
+        ("All S&P (No Gate)", mc_all, SLATE),
+    ]
+    y_pos = np.arange(len(modes))[::-1]
+    med_vals = [m["terminal_p50"] for _, m, _ in modes]
+    bar_cols = [col for _, _, col in modes]
+    ax_cmp.barh(y_pos, med_vals, height=0.56, color=bar_cols, alpha=0.90, edgecolor=BG_CANVAS)
+    ax_cmp.axvline(start_cap, color=TEXT_MUTED, linestyle=":", linewidth=1.1)
+    ax_cmp.set_yticks(y_pos)
+    ax_cmp.set_yticklabels([lbl for lbl, _, _ in modes], fontsize=9.2, fontweight="bold", color=TEXT_PRIMARY)
+    ax_cmp.set_xlim(0, max(med_vals) * 1.62)
+    ax_cmp.xaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
+    ax_cmp.set_xlabel("Median Ending Equity", fontsize=9.5)
+    ax_cmp.set_title("Gate & Leverage Impact (100 Trades)", fontsize=11.5, fontweight="bold", pad=10, loc="left")
+    ax_cmp.grid(True, axis="x", alpha=0.50)
+    ax_cmp.spines["top"].set_visible(False)
+    ax_cmp.spines["right"].set_visible(False)
+
+    for yi, (_, m, _) in zip(y_pos, modes):
+        ax_cmp.text(
+            m["terminal_p50"] + max(med_vals) * 0.025,
+            yi,
+            f"${m['terminal_p50']:,.0f} ({m['prob_profit_pct']:.0f}% win)",
+            va="center",
+            fontsize=8.4,
+            fontweight="bold",
+            color=TEXT_PRIMARY,
+        )
+
+    fig.text(
+        0.04,
+        0.025,
+        (
+            "Empirical bootstrap (seed=42) sampling with replacement from unseen OOS days (0.04% slippage included)  •  "
+            "Past simulated performance does not guarantee future returns."
+        ),
+        fontsize=9,
+        color=TEXT_MUTED,
+    )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=220, facecolor=BG_CANVAS)
+    plt.close(fig)
+
+
 def run_complete_benchmark() -> dict:
     """Fetch universe data once and compute v2, v1 baseline, S&P 500, and 25y benchmarks."""
     tickers = get_universe_tickers()
@@ -827,6 +1041,7 @@ def main() -> None:
     render_25y_timeline(data, args.assets_dir / "backtest_25y_timeline.png")
     render_how_it_works(args.assets_dir / "how_newstrader_works.png")
     render_trading_playbook(args.assets_dir / "trading_playbook.png")
+    render_portfolio_monte_carlo(data, args.assets_dir / "portfolio_monte_carlo.png")
     print(f"Generated graphics in {args.assets_dir}")
 
 
